@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Programmer le monde — chapitre 1 : la chute d'une balle</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", sans-serif; color: #191919;
+         background: #f9f9f9; margin: 24px; }
+  h1 { font-size: 1.2rem; font-weight: 600; margin: 0 0 12px; }
+  .scene { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
+  canvas { background: #ffffff; border: 1px solid #e7e7e7; }
+  .commandes { display: grid; grid-template-columns: auto 1fr auto;
+               gap: 6px 10px; align-items: center; max-width: 520px;
+               margin: 14px 0; font-size: 0.9rem; }
+  .commandes output { font-variant-numeric: tabular-nums; min-width: 6em; }
+  button { font: inherit; padding: 4px 14px; }
+  #bilan { font-size: 0.9rem; color: #444; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<h1>La chute d'une balle : simulation pas à pas (méthode d'Euler)</h1>
+
+<div class="commandes">
+  <label for="gravite">Astre</label>
+  <select id="gravite">
+    <option value="9.81">Terre (9,81 m/s²)</option>
+    <option value="1.62">Lune (1,62 m/s²)</option>
+    <option value="3.71">Mars (3,71 m/s²)</option>
+    <option value="24.79">Jupiter (24,79 m/s²)</option>
+  </select><span></span>
+
+  <label for="hauteur">Hauteur initiale</label>
+  <input id="hauteur" type="range" min="10" max="1000" step="10" value="100">
+  <output id="hauteurVal"></output>
+
+  <label for="pas">Pas de temps Δt</label>
+  <input id="pas" type="range" min="0.01" max="0.5" step="0.01" value="0.1">
+  <output id="pasVal"></output>
+
+  <label for="air">Air</label>
+  <select id="air">
+    <option value="0">aucun (chute dans le vide)</option>
+    <option value="0.0027,0.040">balle de ping-pong</option>
+    <option value="0.058,0.067">balle de tennis</option>
+    <option value="0.70,0.075">boule de pétanque</option>
+  </select><span></span>
+
+  <span></span>
+  <span><button id="lancer">Lancer</button></span><span></span>
+</div>
+
+<div class="scene">
+  <canvas id="chute" width="220" height="480"></canvas>
+  <canvas id="courbe" width="560" height="480"></canvas>
+</div>
+<p id="bilan"></p>
+
+<script src="chute-balle.js"></script>
+<script>
+"use strict";
+const RHO = 1.2, CX = 0.5;                       // air et sphère (voir le livre)
+const BLEU = "#257de0", ENCRE = "#191919", GRIS = "#666666", GRILLE = "#e7e7e7";
+const $ = (id) => document.getElementById(id);
+const fr = (x, decimales) => x.toFixed(decimales).replace(".", ",");  // virgule décimale
+
+// Netteté sur les écrans haute densité : le canevas reçoit autant de pixels
+// que l'écran en affiche ; on dessine ensuite en pixels « CSS ».
+function preparer(canvas) {
+    const r = window.devicePixelRatio || 1;
+    const w = canvas.width, h = canvas.height;
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    canvas.width = w * r; canvas.height = h * r;
+    canvas.getContext("2d").setTransform(r, 0, 0, r, 0, 0);
+}
+
+function parametres() {
+    const g = Number($("gravite").value);
+    const air = $("air").value;
+    let frein = 0;                                // frein = g / vlim^2
+    if (air !== "0") {
+        const [m, d] = air.split(",").map(Number);
+        frein = RHO * CX * (Math.PI * d * d / 4) / (2 * m);
+    }
+    return { g, h0: Number($("hauteur").value), dt: Number($("pas").value), frein };
+}
+
+// Dessin de la chute : la balle et ses positions passées (chronophotographie).
+function dessinerChute(ctx, p, etats, k) {
+    const W = ctx.canvas.clientWidth, H = ctx.canvas.clientHeight, marge = 30;
+    const echelle = (H - 2 * marge) / p.h0;      // pixels par mètre
+    const yEcran = (y) => H - marge - Math.max(y, 0) * echelle;
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = GRIS; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(20, H - marge); ctx.lineTo(W - 20, H - marge); ctx.stroke();
+    ctx.fillStyle = GRIS; ctx.font = "12px system-ui";
+    ctx.fillText("sol", W - 44, H - marge + 16);
+    ctx.fillText(`${p.h0} m`, 6, marge - 8);
+    const tous = Math.max(1, Math.round(0.25 / p.dt));   // une trace par 0,25 s
+    for (let i = 0; i <= k; i += tous) {
+        ctx.fillStyle = "rgba(37,125,224,0.25)";
+        ctx.beginPath(); ctx.arc(W / 2, yEcran(etats[i].y), 6, 0, 2 * Math.PI); ctx.fill();
+    }
+    ctx.fillStyle = BLEU;
+    ctx.beginPath(); ctx.arc(W / 2, yEcran(etats[k].y), 9, 0, 2 * Math.PI); ctx.fill();
+}
+
+// Courbe y(t) : solution exacte dans le vide (trait) et états simulés (points).
+function dessinerCourbe(ctx, p, etats, k) {
+    const W = ctx.canvas.clientWidth, H = ctx.canvas.clientHeight;
+    const g0 = { x: 56, y: 20, w: W - 76, h: H - 64 };
+    const tMax = etats[etats.length - 1].t * 1.05;
+    const X = (t) => g0.x + t / tMax * g0.w;
+    const Y = (y) => g0.y + (1 - y / p.h0) * g0.h;
+    ctx.clearRect(0, 0, W, H);
+    ctx.strokeStyle = GRILLE; ctx.fillStyle = GRIS; ctx.font = "12px system-ui";
+    for (let i = 0; i <= 4; i++) {                 // grille et graduations
+        const y = p.h0 * i / 4, t = tMax * i / 4;
+        ctx.beginPath(); ctx.moveTo(g0.x, Y(y)); ctx.lineTo(g0.x + g0.w, Y(y)); ctx.stroke();
+        ctx.fillText(y.toFixed(0), 14, Y(y) + 4);
+        ctx.fillText(fr(t, 1), X(t) - 8, g0.y + g0.h + 18);
+    }
+    ctx.fillText("hauteur (m)", 4, 12);
+    ctx.fillText("temps (s)", g0.x + g0.w - 56, H - 8);
+    ctx.strokeStyle = ENCRE; ctx.lineWidth = 2; ctx.beginPath();
+    for (let i = 0; i <= 200; i++) {
+        const t = Math.sqrt(2 * p.h0 / p.g) * i / 200;
+        const y = positionExacte(t, p.h0, 0, p.g);
+        if (i === 0) ctx.moveTo(X(t), Y(y)); else ctx.lineTo(X(t), Y(y));
+    }
+    ctx.stroke();
+    // Légende : un trait pour la solution exacte, un point pour la simulation.
+    const lx = g0.x + g0.w - 210, ly = g0.y + 14;
+    ctx.beginPath(); ctx.moveTo(lx, ly); ctx.lineTo(lx + 22, ly); ctx.stroke();
+    ctx.fillStyle = ENCRE;
+    ctx.fillText("chute exacte dans le vide", lx + 30, ly + 4);
+    ctx.fillStyle = BLEU;
+    ctx.beginPath(); ctx.arc(lx + 11, ly + 20, 3, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillStyle = ENCRE;
+    ctx.fillText("simulation (Euler)", lx + 30, ly + 24);
+    ctx.fillStyle = BLEU;
+    for (let i = 0; i <= k; i++) {
+        ctx.beginPath(); ctx.arc(X(etats[i].t), Y(Math.max(etats[i].y, 0)), 3, 0, 2 * Math.PI);
+        ctx.fill();
+    }
+}
+
+let animation = null;
+function lancer() {
+    if (animation) cancelAnimationFrame(animation);
+    const p = parametres();
+    const etats = simuler(p.h0, 0, p.g, p.dt, p.frein);
+    const debut = performance.now();
+    $("bilan").textContent = "";
+    function image(maintenant) {
+        // temps réel écoulé (s) ; la première image peut précéder « debut »
+        const t = Math.max(0, (maintenant - debut) / 1000);
+        const k = Math.min(etats.length - 1, Math.floor(t / p.dt));
+        dessinerChute($("chute").getContext("2d"), p, etats, k);
+        dessinerCourbe($("courbe").getContext("2d"), p, etats, k);
+        if (k < etats.length - 1) { animation = requestAnimationFrame(image); return; }
+        const tVide = Math.sqrt(2 * p.h0 / p.g);
+        $("bilan").textContent =
+            `Impact simulé : ${fr(instantImpact(etats), 3)} s ` +
+            `(${etats.length - 1} pas) — chute exacte dans le vide : ${fr(tVide, 3)} s.`;
+    }
+    animation = requestAnimationFrame(image);
+}
+
+function afficherValeurs() {
+    $("hauteurVal").textContent = `${$("hauteur").value} m`;
+    $("pasVal").textContent = `${fr(Number($("pas").value), 2)} s`;
+}
+for (const id of ["hauteur", "pas"]) $(id).addEventListener("input", afficherValeurs);
+$("lancer").addEventListener("click", lancer);
+preparer($("chute"));
+preparer($("courbe"));
+afficherValeurs();
+lancer();
+</script>
+</body>
+</html>
