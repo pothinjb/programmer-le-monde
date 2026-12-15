@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Programmer le monde - chapitre 2 : une balle qui rebondit</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", sans-serif; color: #191919;
+         background: #f9f9f9; margin: 24px; }
+  h1 { font-size: 1.2rem; font-weight: 600; margin: 0 0 12px; }
+  .scene { display: flex; gap: 16px; align-items: flex-start;
+           flex-wrap: wrap; }
+  canvas { background: #ffffff; border: 1px solid #e7e7e7;
+           touch-action: none; }
+  .commandes { display: grid; grid-template-columns: auto 1fr auto;
+               gap: 6px 10px; align-items: center; max-width: 600px;
+               margin: 14px 0; font-size: 0.9rem; }
+  output, #bilan { font-variant-numeric: tabular-nums; }
+  button { font: inherit; padding: 4px 14px; }
+  #bilan { font-size: 0.9rem; color: #444; }
+</style>
+</head>
+<body>
+<h1>Une balle qui rebondit : trois façons de faire un pas</h1>
+
+<div class="commandes">
+  <label for="methode">Méthode</label>
+  <select id="methode">
+    <option value="euler">Euler explicite</option>
+    <option value="semi">Euler semi-implicite</option>
+    <option value="verlet">Verlet vitesse</option>
+    <option value="exact">Verlet, avec l'instant exact du choc</option>
+  </select><span></span>
+
+  <label for="pas">Pas de temps</label>
+  <select id="pas">
+    <option value="30">1/30 s (30 pas par seconde)</option>
+    <option value="60" selected>1/60 s (60 pas par seconde)</option>
+    <option value="120">1/120 s (120 pas par seconde)</option>
+    <option value="240">1/240 s (240 pas par seconde)</option>
+  </select><span></span>
+
+  <label for="restitution">Restitution e</label>
+  <input id="restitution" type="range" min="0.5" max="1" step="0.05"
+         value="1">
+  <output id="restitutionVal"></output>
+
+  <label for="corriger">Après un choc</label>
+  <span><input id="corriger" type="checkbox" checked>
+    replacer la balle au-dessus du sol</span><span></span>
+
+  <span></span>
+  <span><button id="relancer">Relancer</button>
+    ou cliquez dans la boîte et glissez pour lancer la balle</span>
+  <span></span>
+</div>
+
+<div class="scene">
+  <canvas id="boite" width="300" height="430"></canvas>
+  <canvas id="energie" width="480" height="430"></canvas>
+</div>
+<p id="bilan"></p>
+
+<script src="rebonds.js"></script>
+<script>
+"use strict";
+const BLEU = "#257de0", ENCRE = "#191919", GRIS = "#666666";
+const GRILLE = "#e7e7e7", SOUS_SOL = "#f1f1f1";
+const RAYON = 0.25;       // rayon dessiné de la balle (m)
+const HAUT = 14;          // hauteur visible de la boîte (m)
+const FENETRE = 30;       // durée affichée sur le graphique (s)
+const $ = (id) => document.getElementById(id);
+const fr = (x, d) => x.toFixed(d).replace(".", ",");   // virgule
+
+// Netteté sur les écrans haute densité (voir le chapitre 1).
+function preparer(canvas) {
+    const r = window.devicePixelRatio || 1;
+    const w = canvas.width, h = canvas.height;
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    canvas.width = w * r; canvas.height = h * r;
+    canvas.getContext("2d").setTransform(r, 0, 0, r, 0, 0);
+}
+
+// État de la simulation, et ce qu'on en garde pour l'affichage. Le temps
+// vaut t = tBase + n dt, n étant le nombre de pas faits depuis le dernier
+// changement de pas de temps (jamais t = t + dt : erreurs d'arrondi).
+let p, v, t, tBase, n, e0, traces, courbe, rebonds;
+const energie = (p, v) => (v.x * v.x + v.y * v.y) / 2 + G * p.y;
+
+function relancer(p0 = new Vecteur(1.0, H0), v0 = new Vecteur(VX0, 0)) {
+    p = p0; v = v0; t = 0; tBase = 0; n = 0; e0 = energie(p, v);
+    traces = []; courbe = []; rebonds = 0;
+}
+
+// Un pas de simulation, de durée dt (calcul seulement, aucun dessin).
+function etape(dt) {
+    const e = Number($("restitution").value);
+    const vyAvant = v.y, image = Math.floor(t * 30);
+    [p, v] = avancer($("methode").value, p, v, dt, e, $("corriger").checked);
+    n = n + 1;
+    t = tBase + n * dt;
+    if (vyAvant < 0 && v.y > 0) rebonds = rebonds + 1;
+    if (Math.floor(t * 30) > image) {             // 30 mesures par seconde
+        traces.push(p);
+        if (traces.length > 45) traces.shift();
+        courbe.push([t, 100 * energie(p, v) / e0]);
+    }
+}
+
+// Boucle d'animation. Le navigateur appelle boucle() à chaque image,
+// souvent 60 fois par seconde, mais la simulation avance toujours par
+// pas fixes de dt : le temps réel écoulé s'accumule, on fait autant de
+// pas qu'il en contient, et le reste attend l'image suivante.
+let accumulateur = 0, precedent = null;
+function boucle(maintenant) {
+    if (precedent !== null) {     // au plus 0,25 s d'un coup (onglet caché)
+        accumulateur += Math.min((maintenant - precedent) / 1000, 0.25);
+    }
+    precedent = maintenant;
+    const dt = 1 / Number($("pas").value);
+    while (accumulateur >= dt) {
+        etape(dt);
+        accumulateur -= dt;
+    }
+    dessinerBoite();
+    dessinerEnergie();
+    afficherBilan();
+    requestAnimationFrame(boucle);
+}
+
+// Passage des mètres aux pixels de la boîte (et retour, pour la souris).
+// On suit le centre de la balle : la boîte dessinée est plus grande d'un
+// rayon de chaque côté que la boîte où se déplace le centre.
+const vue = { echelle: 1, x0: 0, y0: 0 };
+const X = (x) => vue.x0 + x * vue.echelle;
+const Y = (y) => vue.y0 - y * vue.echelle;
+
+function dessinerBoite() {
+    const c = $("boite"), ctx = c.getContext("2d");
+    const W = c.clientWidth, H = c.clientHeight, sol = H - 80;
+    vue.echelle = Math.min((W - 40) / (LARGEUR + 2 * RAYON),
+                           (sol - 16) / (HAUT + RAYON));
+    vue.x0 = (W - LARGEUR * vue.echelle) / 2;
+    vue.y0 = sol - RAYON * vue.echelle;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = SOUS_SOL;                     // sous le sol
+    ctx.fillRect(0, sol, W, H - sol);
+    ctx.fillStyle = GRIS; ctx.font = "12px system-ui";
+    ctx.fillText("sous le sol", 8, H - 8);
+    ctx.strokeStyle = GRILLE; ctx.setLineDash([4, 4]);   // lâcher : 10 m
+    ctx.beginPath(); ctx.moveTo(X(-RAYON), Y(H0));
+    ctx.lineTo(X(LARGEUR + RAYON), Y(H0)); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillText("10 m", X(LARGEUR + RAYON) + 4, Y(H0) + 4);
+    ctx.strokeStyle = GRIS; ctx.lineWidth = 2;    // parois
+    ctx.beginPath(); ctx.moveTo(X(-RAYON), Y(HAUT));
+    ctx.lineTo(X(-RAYON), sol); ctx.lineTo(X(LARGEUR + RAYON), sol);
+    ctx.lineTo(X(LARGEUR + RAYON), Y(HAUT)); ctx.stroke();
+    ctx.lineWidth = 1;
+    traces.forEach((q, i) => {                    // positions passées
+        ctx.fillStyle = `rgba(37,125,224,${0.05 + 0.25 * i / 45})`;
+        ctx.beginPath();
+        ctx.arc(X(q.x), Y(q.y), RAYON * vue.echelle * 0.6, 0, 2 * Math.PI);
+        ctx.fill();
+    });
+    ctx.fillStyle = BLEU;                         // la balle
+    ctx.beginPath();
+    ctx.arc(X(p.x), Y(p.y), RAYON * vue.echelle, 0, 2 * Math.PI);
+    ctx.fill();
+    if (glisse) {                                 // flèche du lancer
+        ctx.strokeStyle = ENCRE; ctx.lineWidth = 2; ctx.beginPath();
+        ctx.moveTo(X(glisse.depart.x), Y(glisse.depart.y));
+        ctx.lineTo(X(glisse.courant.x), Y(glisse.courant.y));
+        ctx.stroke(); ctx.lineWidth = 1;
+    }
+}
+
+// Énergie (cinétique + potentielle), en % de l'énergie initiale.
+function dessinerEnergie() {
+    const c = $("energie"), ctx = c.getContext("2d");
+    const W = c.clientWidth, H = c.clientHeight;
+    const g0 = { x: 52, y: 34, w: W - 72, h: H - 80 };
+    const tDebut = Math.max(0, t - FENETRE);
+    let haut = 150, bas = 0;                      // bornes, par 50 %
+    for (const [, e] of courbe) {
+        haut = Math.max(haut, 50 * Math.ceil(e / 50));
+        bas = Math.min(bas, 50 * Math.floor(e / 50));
+    }
+    const XE = (s) => g0.x + (s - tDebut) / FENETRE * g0.w;
+    const YE = (e) => g0.y + (haut - e) / (haut - bas) * g0.h;
+    ctx.clearRect(0, 0, W, H);
+    ctx.font = "12px system-ui"; ctx.fillStyle = GRIS;
+    ctx.strokeStyle = GRILLE;
+    for (let e = bas; e <= haut; e += 50) {       // grille horizontale
+        ctx.beginPath(); ctx.moveTo(g0.x, YE(e));
+        ctx.lineTo(g0.x + g0.w, YE(e)); ctx.stroke();
+        ctx.fillText(`${e} %`, 8, YE(e) + 4);
+    }
+    for (let s = Math.ceil(tDebut / 5) * 5; s <= tDebut + FENETRE; s += 5) {
+        ctx.fillText(`${s}`, XE(s) - 6, g0.y + g0.h + 18);
+    }
+    ctx.fillText("énergie, en % de l'énergie initiale", 8, 18);
+    ctx.fillText("temps (s)", g0.x + g0.w - 56, H - 10);
+    ctx.strokeStyle = ENCRE; ctx.setLineDash([5, 4]);   // conservation
+    ctx.beginPath(); ctx.moveTo(g0.x, YE(100));
+    ctx.lineTo(g0.x + g0.w, YE(100)); ctx.stroke(); ctx.setLineDash([]);
+    ctx.strokeStyle = BLEU; ctx.lineWidth = 2; ctx.beginPath();
+    let premier = true;
+    for (const [s, e] of courbe) {
+        if (s < tDebut) continue;
+        if (premier) ctx.moveTo(XE(s), YE(e)); else ctx.lineTo(XE(s), YE(e));
+        premier = false;
+    }
+    ctx.stroke(); ctx.lineWidth = 1;
+}
+
+function afficherBilan() {
+    $("bilan").textContent = `t = ${fr(t, 1)} s ; rebonds : ${rebonds} ; `
+        + `énergie : ${fr(100 * energie(p, v) / e0, 1)} % de l'énergie `
+        + `initiale ; hauteur : ${fr(p.y, 2)} m.`;
+}
+
+// Lancer à la souris : on clique au point de départ et l'on glisse dans
+// la direction du lancer ; 1 m de glissé donne 3 m/s.
+let glisse = null;
+function versMetres(ev) {
+    const r = $("boite").getBoundingClientRect();
+    const x = (ev.clientX - r.left - vue.x0) / vue.echelle;
+    const y = (vue.y0 - (ev.clientY - r.top)) / vue.echelle;
+    return new Vecteur(Math.min(Math.max(x, 0), LARGEUR),
+                       Math.min(Math.max(y, 0), HAUT));
+}
+$("boite").addEventListener("pointerdown", (ev) => {
+    glisse = { depart: versMetres(ev), courant: versMetres(ev) };
+});
+$("boite").addEventListener("pointermove", (ev) => {
+    if (glisse) glisse.courant = versMetres(ev);
+});
+$("boite").addEventListener("pointerup", () => {
+    if (!glisse) return;
+    relancer(glisse.depart, glisse.courant.moins(glisse.depart).fois(3));
+    glisse = null;
+});
+
+function afficherRestitution() {
+    $("restitutionVal").textContent = fr(Number($("restitution").value), 2);
+}
+$("restitution").addEventListener("input", afficherRestitution);
+$("pas").addEventListener("change", () => { tBase = t; n = 0; });
+$("relancer").addEventListener("click", () => relancer());
+preparer($("boite"));
+preparer($("energie"));
+afficherRestitution();
+relancer();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
