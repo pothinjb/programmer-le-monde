@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Programmer le monde - chapitre 3 : une colonie de fourmis</title>
+<style>
+  body { font-family: system-ui, "Segoe UI", sans-serif; color: #191919;
+         background: #f9f9f9; margin: 24px; }
+  h1 { font-size: 1.2rem; font-weight: 600; margin: 0 0 12px; }
+  canvas { background: #ffffff; border: 1px solid #e7e7e7;
+           cursor: crosshair; touch-action: none; }
+  .commandes { display: grid; grid-template-columns: auto 1fr auto;
+               gap: 6px 10px; align-items: center; max-width: 600px;
+               margin: 14px 0; font-size: 0.9rem; }
+  output, #bilan { font-variant-numeric: tabular-nums; }
+  button { font: inherit; padding: 4px 14px; }
+  input[type=number] { width: 7em; }
+  #bilan { font-size: 0.9rem; color: #444; }
+  .legende span { display: inline-block; width: 0.9em; height: 0.9em;
+                  vertical-align: -0.1em; margin: 0 4px 0 12px; }
+</style>
+</head>
+<body>
+<h1>Une colonie de fourmis : des pistes que personne ne trace</h1>
+
+<div class="commandes">
+  <label for="graine">Graine</label>
+  <input id="graine" type="number" min="1" value="1"><span></span>
+
+  <label for="fourmis">Fourmis</label>
+  <select id="fourmis">
+    <option value="50">50</option>
+    <option value="150" selected>150</option>
+    <option value="300">300</option>
+  </select><span></span>
+
+  <label for="evaporation">Évaporation</label>
+  <input id="evaporation" type="range" min="0" max="0.02" step="0.0005"
+         value="0.002">
+  <output id="evaporationVal"></output>
+
+  <label for="vitesse">Vitesse</label>
+  <select id="vitesse">
+    <option value="60">60 pas par seconde</option>
+    <option value="240" selected>240 pas par seconde</option>
+    <option value="600">600 pas par seconde</option>
+  </select><span></span>
+
+  <span></span>
+  <span><button id="relancer">Relancer</button>
+    ou cliquez pour poser de la nourriture</span>
+  <span></span>
+</div>
+
+<canvas id="terrain" width="600" height="400"></canvas>
+<p class="legende">
+  <span style="background:#7fb3ef"></span>phéromone
+  <span style="background:#191919"></span>fourmi qui cherche
+  <span style="background:#6a4ce2"></span>fourmi chargée
+  <span style="background:#00b894"></span>nourriture
+  <span style="border:2px solid #191919;border-radius:50%"></span>nid
+</p>
+<p id="bilan"></p>
+
+<script src="generateur.js"></script>
+<script src="fourmis.js"></script>
+<script>
+"use strict";
+const ENCRE = "#191919", VIOLET = "#6a4ce2", AQUA = "#00b894";
+const BLEU = [37, 125, 224];
+const CASE = 5;            // pixels par case
+const SATURATION = 3000;   // quantité de phéromone affichée à pleine couleur
+const $ = (id) => document.getElementById(id);
+const fr = (x, d) => x.toFixed(d).replace(".", ",");   // virgule
+
+// Netteté sur les écrans haute densité (voir le chapitre 1).
+function preparer(canvas) {
+    const r = window.devicePixelRatio || 1;
+    const w = canvas.width, h = canvas.height;
+    canvas.style.width = `${w}px`; canvas.style.height = `${h}px`;
+    canvas.width = w * r; canvas.height = h * r;
+    canvas.getContext("2d").setTransform(r, 0, 0, r, 0, 0);
+}
+
+// La phéromone est peinte case par case dans une petite image de
+// LARGEUR x HAUTEUR pixels, agrandie ensuite sans lissage.
+const image = document.createElement("canvas");
+image.width = LARGEUR; image.height = HAUTEUR;
+const pixels = image.getContext("2d").createImageData(LARGEUR, HAUTEUR);
+
+let colonie;
+function relancer() {
+    colonie = new Colonie({ graine: Number($("graine").value) || 1,
+                            fourmis: Number($("fourmis").value),
+                            evaporation: Number($("evaporation").value) });
+}
+
+function intensite(q) {    // 0 sans phéromone, 1 à saturation (échelle log)
+    return Math.min(1, Math.log1p(q) / Math.log1p(SATURATION));
+}
+
+function dessiner() {
+    const ctx = $("terrain").getContext("2d");
+    const d = pixels.data;
+    for (let i = 0; i < LARGEUR * HAUTEUR; i++) {
+        const a = 0.75 * intensite(colonie.pheromone[i]);
+        for (let c = 0; c < 3; c++) {
+            d[4 * i + c] = 255 * (1 - a) + BLEU[c] * a;
+        }
+        d[4 * i + 3] = 255;
+    }
+    image.getContext("2d").putImageData(pixels, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(image, 0, 0, LARGEUR * CASE, HAUTEUR * CASE);
+
+    const disque = (c, couleur, plein) => {
+        ctx.beginPath();
+        ctx.arc((c.x + 0.5) * CASE, (c.y + 0.5) * CASE, (c.r + 0.5) * CASE,
+                0, 2 * Math.PI);
+        if (plein) { ctx.fillStyle = couleur; ctx.fill(); }
+        ctx.lineWidth = 2; ctx.strokeStyle = couleur; ctx.stroke();
+    };
+    for (const s of colonie.sources) {
+        if (s.stock > 0) disque(s, AQUA, true);
+    }
+    disque(colonie.nid, ENCRE, false);
+    for (const f of colonie.fourmis) {
+        ctx.fillStyle = f.porte ? VIOLET : ENCRE;
+        ctx.fillRect(f.x * CASE + 1, f.y * CASE + 1, CASE - 2, CASE - 2);
+    }
+}
+
+function afficherBilan() {
+    const stocks = colonie.sources.map((s) => s.stock).join(", ");
+    $("bilan").textContent = `${colonie.n} pas ; nourriture rapportée : ` +
+        `${colonie.livrees} ; restant dans les sources : ${stocks}`;
+    $("evaporationVal").textContent =
+        fr(100 * Number($("evaporation").value), 2) + " % par pas";
+}
+
+// Boucle d'animation à pas fixe, comme au chapitre 2 : le temps réel
+// écoulé s'accumule, et l'on fait autant de pas qu'il en contient.
+let accumulateur = 0, precedent = null;
+function boucle(maintenant) {
+    if (precedent !== null) {     // au plus 0,25 s d'un coup (onglet caché)
+        accumulateur += Math.min((maintenant - precedent) / 1000, 0.25);
+    }
+    precedent = maintenant;
+    const dt = 1 / Number($("vitesse").value);
+    while (accumulateur >= dt) {
+        colonie.pas();
+        accumulateur -= dt;
+    }
+    dessiner();
+    afficherBilan();
+    requestAnimationFrame(boucle);
+}
+
+// Un clic dépose une nouvelle source de nourriture.
+$("terrain").addEventListener("pointerdown", (ev) => {
+    const r = ev.target.getBoundingClientRect();
+    const x = Math.floor((ev.clientX - r.left) / CASE);
+    const y = Math.floor((ev.clientY - r.top) / CASE);
+    colonie.sources.push({ x, y, r: 3, stock: 300 });
+});
+$("evaporation").addEventListener("input", () => {
+    colonie.evaporation = Number($("evaporation").value);
+});
+for (const id of ["relancer", "graine", "fourmis"]) {
+    $(id).addEventListener(id === "relancer" ? "click" : "change", relancer);
+}
+
+preparer($("terrain"));
+relancer();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
