@@ -1,0 +1,198 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Le jeu de la vie</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 840px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 13px;
+              align-items: center; margin-bottom: 8px; }
+  input[type=text] { width: 80px; }
+  input[type=number] { width: 56px; }
+  .faux { outline: 2px solid #A8461A; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; cursor: pointer;
+           touch-action: none; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px; }
+</style>
+</head>
+<body>
+<h1>Le jeu de la vie</h1>
+<div class="reglages">
+  <button id="lancer">Lancer</button>
+  <button id="pas">Une génération</button>
+  <button id="effacer">Effacer</button>
+  <button id="soupe">Soupe</button>
+  <label>densité <input id="densite" type="number" value="0.35"
+         min="0" max="1" step="0.05"></label>
+  <label>graine <input id="graine" type="number" value="1" min="1"></label>
+  <select id="motif">
+    <option value="planeur">planeur</option>
+    <option value="vaisseau">vaisseau</option>
+    <option value="clignotant">clignotant</option>
+    <option value="pentomino">pentomino R</option>
+    <option value="canon">canon de Gosper</option>
+  </select>
+  <button id="placer">Placer</button>
+</div>
+<div class="reglages">
+  <label>règle <input id="regle" type="text" value="B3/S23"></label>
+  <label>naissance <input id="p" type="range" min="0" max="1" step="0.01"
+         value="1"> <span id="pValeur">1</span></label>
+  <label>vitesse <input id="vitesse" type="range" min="1" max="60"
+         value="15"> <span id="vValeur">15</span> générations/s</label>
+</div>
+<canvas id="vue"></canvas>
+<div class="legende">
+  Un clic, ou un glisser, fait naître ou mourir des cases. La grille est
+  refermée en tore : ce qui sort d'un côté revient par le côté opposé.
+  Règle « B3/S23 » : naissance avec 3 voisines, survie avec 2 ou 3.
+</div>
+<div class="etat" id="etat"></div>
+
+<script src="../chapitre-03/generateur.js"></script>
+<script src="vie.js"></script>
+<script>
+const COLONNES = 160, LIGNES = 100, CASE = 4;      // CASE : pixels CSS
+const canvas = document.getElementById("vue");
+const dpr = window.devicePixelRatio || 1;          // écrans à haute densité
+canvas.style.width = COLONNES * CASE + "px";
+canvas.style.height = LIGNES * CASE + "px";
+canvas.width = Math.round(COLONNES * CASE * dpr);
+canvas.height = Math.round(LIGNES * CASE * dpr);
+const ctx = canvas.getContext("2d");
+ctx.scale(dpr, dpr);
+
+let grille = grilleVide(LIGNES, COLONNES);
+let suivante = grilleVide(LIGNES, COLONNES);
+let regle = lireRegle("B3/S23"), gen = new ParkMiller(2);
+let n = 0, enMarche = false, accumulateur = 0, avant = 0;
+const $ = (id) => document.getElementById(id);
+
+function avancer() {
+  generation(grille, suivante, regle, parseFloat($("p").value), gen);
+  [grille, suivante] = [suivante, grille];         // double tampon
+  n++;
+}
+
+function dessiner() {
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, COLONNES * CASE, LIGNES * CASE);
+  ctx.fillStyle = "#0E3D7E";
+  for (let i = 0; i < LIGNES; i++) {
+    for (let j = 0; j < COLONNES; j++) {
+      if (grille[i][j]) ctx.fillRect(j * CASE, i * CASE, CASE - 0.5,
+                                     CASE - 0.5);
+    }
+  }
+  $("etat").textContent = `génération ${n} ; ${population(grille)} ` +
+    `cases vivantes sur ${LIGNES * COLONNES}`;
+}
+
+// Boucle d'animation : un nombre entier de générations par seconde, quelle
+// que soit la fréquence de l'écran (accumulateur, chapitre 2).
+function boucle(maintenant) {
+  if (enMarche) {
+    accumulateur += Math.min((maintenant - avant) / 1000, 0.25);
+    const duree = 1 / parseInt($("vitesse").value, 10);
+    while (accumulateur >= duree) {
+      avancer();
+      accumulateur -= duree;
+    }
+    dessiner();
+  }
+  avant = maintenant;
+  requestAnimationFrame(boucle);
+}
+
+function remplir(nouvelle) {
+  grille = nouvelle;
+  suivante = grilleVide(LIGNES, COLONNES);
+  n = 0;
+  dessiner();
+}
+
+function nouvelleSoupe() {
+  const graine = parseInt($("graine").value, 10);
+  gen = new ParkMiller(graine + 1);                // tirages des naissances
+  remplir(soupe(LIGNES, COLONNES, parseFloat($("densite").value), graine));
+}
+
+function placerMotif(nom) {
+  const m = MOTIFS[nom];
+  const i0 = nom === "canon" ? 4 : Math.floor((LIGNES - m.length) / 2);
+  const j0 = nom === "canon" ? 4 : Math.floor((COLONNES - m[0].length) / 2);
+  placer(grille, m, i0, j0);
+  dessiner();
+}
+
+// Un clic change l'état de la case ; en glissant, on donne ce nouvel état
+// à toutes les cases survolées.
+let peinture = null;
+function caseSous(e) {
+  const r = canvas.getBoundingClientRect();
+  return [Math.floor((e.clientY - r.top) / r.height * LIGNES),
+          Math.floor((e.clientX - r.left) / r.width * COLONNES)];
+}
+canvas.addEventListener("pointerdown", (e) => {
+  const [i, j] = caseSous(e);
+  peinture = 1 - grille[i][j];
+  grille[i][j] = peinture;
+  canvas.setPointerCapture(e.pointerId);
+  dessiner();
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (peinture === null) return;
+  const [i, j] = caseSous(e);
+  if (i >= 0 && i < LIGNES && j >= 0 && j < COLONNES) {
+    grille[i][j] = peinture;
+    dessiner();
+  }
+});
+canvas.addEventListener("pointerup", () => { peinture = null; });
+
+$("lancer").addEventListener("click", () => {
+  enMarche = !enMarche;
+  accumulateur = 0;
+  $("lancer").textContent = enMarche ? "Pause" : "Lancer";
+});
+$("pas").addEventListener("click", () => { avancer(); dessiner(); });
+$("effacer").addEventListener("click", () => {
+  remplir(grilleVide(LIGNES, COLONNES));
+});
+$("soupe").addEventListener("click", nouvelleSoupe);
+$("placer").addEventListener("click", () => placerMotif($("motif").value));
+$("regle").addEventListener("input", () => {
+  const texte = $("regle").value.trim();
+  const correcte = /^B[0-8]*\/S[0-8]*$/i.test(texte);
+  $("regle").classList.toggle("faux", !correcte);
+  if (correcte) regle = lireRegle(texte);
+});
+$("p").addEventListener("input", () => {
+  $("pValeur").textContent = $("p").value;
+});
+$("vitesse").addEventListener("input", () => {
+  $("vValeur").textContent = $("vitesse").value;
+});
+
+// Un état de départ peut être donné dans l'adresse, par exemple
+// vie.html#motif=canon&generations=120 ou
+// vie.html#soupe=0.35&graine=1&regle=B3/S23&p=1&generations=100
+const adresse = new URLSearchParams(location.hash.slice(1));
+for (const cle of ["densite", "graine", "regle", "p"]) {
+  if (adresse.has(cle)) $(cle).value = adresse.get(cle);
+}
+if (adresse.has("soupe")) $("densite").value = adresse.get("soupe");
+$("regle").dispatchEvent(new Event("input"));
+$("p").dispatchEvent(new Event("input"));
+if (adresse.has("motif")) placerMotif(adresse.get("motif"));
+else nouvelleSoupe();
+for (let t = 0; t < parseInt(adresse.get("generations") || "0", 10); t++) {
+  avancer();
+}
+dessiner();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
