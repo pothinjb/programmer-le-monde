@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Explorer l'ensemble de Mandelbrot</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 840px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: flex; gap: 14px; font-size: 13px;
+              align-items: center; margin-bottom: 10px; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; cursor: crosshair; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px; }
+  .alerte { color: #A8461A; }
+</style>
+</head>
+<body>
+<h1>Explorer l'ensemble de Mandelbrot</h1>
+<div class="reglages">
+  <label for="iterations">Itérations au plus</label>
+  <select id="iterations">
+    <option>100</option><option selected>250</option>
+    <option>1000</option><option>5000</option>
+  </select>
+  <button id="reculer">Reculer</button>
+  <button id="depart">Vue de départ</button>
+</div>
+<canvas id="vue"></canvas>
+<div class="legende">
+  Un clic grossit quatre fois autour du point visé ; un clic droit recule.
+  En noir : les points c dont la suite z &rarr; z&sup2; + c reste bornée.
+  Les couleurs indiquent le nombre d'itérations avant que |z| dépasse 2.
+</div>
+<div class="etat" id="etat"></div>
+
+<script src="mandelbrot.js"></script>
+<script>
+const L = 640, H = 480;                     // pixels CSS
+const DEPART = { cx: -0.75, cy: 0, largeur: 3.5 };
+const canvas = document.getElementById("vue");
+const dpr = window.devicePixelRatio || 1;   // écrans à haute densité
+canvas.style.width = L + "px";
+canvas.style.height = H + "px";
+canvas.width = Math.round(L * dpr);
+canvas.height = Math.round(H * dpr);
+const ctx = canvas.getContext("2d");
+const image = ctx.createImageData(canvas.width, canvas.height);
+let vue = lireAdresse(), nMax, table, ligne, debut, duree, enCours = false;
+
+// Une vue peut être donnée dans l'adresse :
+// mandelbrot.html#cx=-0.745&cy=0.11&largeur=0.02&n=1000
+function lireAdresse() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const v = { ...DEPART };
+  for (const cle of ["cx", "cy", "largeur"]) {
+    if (p.has(cle)) v[cle] = parseFloat(p.get(cle));
+  }
+  if (p.has("n")) document.getElementById("iterations").value = p.get("n");
+  return v;
+}
+
+function relancer() {
+  nMax = parseInt(document.getElementById("iterations").value, 10);
+  table = [];                               // couleur de chaque n, une fois
+  for (let n = 0; n <= nMax; n++) table.push(couleur(n, nMax));
+  ligne = 0;
+  debut = performance.now();
+  if (!enCours) {
+    enCours = true;
+    requestAnimationFrame(calculer);
+  }
+}
+
+// Calcule des lignes de pixels pendant 25 ms au plus, puis les affiche :
+// la page reste réactive même quand l'image demande plusieurs secondes.
+function calculer() {
+  const W = canvas.width, Hp = canvas.height, d = image.data;
+  const pas = vue.largeur / W;              // côté d'un pixel
+  const x0 = vue.cx - vue.largeur / 2, y0 = vue.cy + pas * Hp / 2;
+  const premiere = ligne, limite = performance.now() + 25;
+  while (ligne < Hp && performance.now() < limite) {
+    const cy = y0 - (ligne + 0.5) * pas;
+    for (let i = 0; i < W; i++) {
+      const [r, g, b] = table[iterations(x0 + (i + 0.5) * pas, cy, nMax)];
+      const k = 4 * (ligne * W + i);
+      d[k] = r; d[k + 1] = g; d[k + 2] = b; d[k + 3] = 255;
+    }
+    ligne++;
+  }
+  ctx.putImageData(image, 0, 0, 0, premiere, W, ligne - premiere);
+  duree = (performance.now() - debut) / 1000;
+  afficherEtat();
+  if (ligne < Hp) requestAnimationFrame(calculer);
+  else enCours = false;
+}
+
+function fr(x, chiffres) {
+  return x.toPrecision(chiffres).replace(".", ",").replace("-", "−");
+}
+
+function afficherEtat() {
+  const pas = vue.largeur / canvas.width;
+  const ulp = 2.2e-16 * Math.max(Math.abs(vue.cx), Math.abs(vue.cy));
+  let texte = `centre : ${fr(vue.cx, 10)} ${vue.cy < 0 ? "−" : "+"} ` +
+    `${fr(Math.abs(vue.cy), 10)} i ; largeur : ${fr(vue.largeur, 3)} ; ` +
+    `grossissement : ${fr(DEPART.largeur / vue.largeur, 3)} ; ` +
+    `${ligne < canvas.height ? "calcul en cours" : "calculé"} en ` +
+    `${duree.toFixed(2).replace(".", ",")} s`;
+  if (pas < 100 * ulp) {
+    texte += " — <span class=\"alerte\">limite de précision des " +
+      "nombres à virgule : les pixels voisins se confondent</span>";
+  }
+  document.getElementById("etat").innerHTML = texte;
+}
+
+function zoomer(evenement, facteur) {
+  const rect = canvas.getBoundingClientRect();
+  const fx = (evenement.clientX - rect.left) / rect.width - 0.5;
+  const fy = (evenement.clientY - rect.top) / rect.height - 0.5;
+  vue = { cx: vue.cx + fx * vue.largeur,
+          cy: vue.cy - fy * vue.largeur * H / L,
+          largeur: vue.largeur * facteur };
+  relancer();
+}
+
+canvas.addEventListener("click", (e) => zoomer(e, 1 / 4));
+canvas.addEventListener("contextmenu", (e) => {
+  e.preventDefault();
+  zoomer(e, 4);
+});
+document.getElementById("reculer").addEventListener("click", () => {
+  vue = { ...vue, largeur: vue.largeur * 4 };
+  relancer();
+});
+document.getElementById("depart").addEventListener("click", () => {
+  vue = { ...DEPART };
+  relancer();
+});
+document.getElementById("iterations").addEventListener("change", relancer);
+relancer();
+</script>
+</body>
+</html>
