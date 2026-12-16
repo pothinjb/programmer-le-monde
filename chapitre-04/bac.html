@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Bac à particules : la loi de Maxwell émerge des chocs</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 840px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: grid; grid-template-columns: auto auto auto auto;
+              gap: 6px 14px; font-size: 13px; align-items: center;
+              margin-bottom: 10px; }
+  .scene { display: flex; gap: 16px; align-items: flex-start; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px; }
+  .pastille { display: inline-block; width: 10px; height: 10px;
+              border-radius: 5px; margin: 0 4px 0 10px; }
+</style>
+</head>
+<body>
+<h1>Un gaz de disques : la loi de Maxwell émerge des chocs</h1>
+<div class="reglages">
+  <label for="graine">Graine</label>
+  <input id="graine" type="number" value="1" min="1">
+  <label for="disques">Disques</label>
+  <select id="disques">
+    <option>100</option><option selected>300</option><option>1000</option>
+  </select>
+  <label for="rayon">Rayon</label>
+  <select id="rayon">
+    <option value="0.005">0,005</option>
+    <option value="0.01" selected>0,01</option>
+    <option value="0.02">0,02</option>
+  </select>
+  <label for="cadence">Vitesse</label>
+  <select id="cadence">
+    <option value="60">60 pas par seconde</option>
+    <option value="240" selected>240 pas par seconde</option>
+    <option value="600">600 pas par seconde</option>
+  </select>
+  <label><input id="voirGrille" type="checkbox"> Afficher la grille</label>
+  <span></span>
+  <button id="relancer">Relancer</button>
+  <span></span>
+</div>
+<div class="scene">
+  <canvas id="boite"></canvas>
+  <div>
+    <canvas id="histo"></canvas>
+    <div class="legende">
+      <span class="pastille" style="background:#257DE0"></span>vitesses des
+      disques <span class="pastille" style="background:#F47230"></span>loi de
+      Maxwell (deux dimensions)
+    </div>
+    <div class="legende">
+      Le disque orange laisse une trace : son chemin, de choc en choc.
+    </div>
+    <div class="etat" id="etat"></div>
+  </div>
+</div>
+
+<script src="../chapitre-03/generateur.js"></script>
+<script src="gaz.js"></script>
+<script>
+const COULEUR_DISQUE = "#257DE0", COULEUR_TRACE = "#F47230";
+const COTE_BOITE = 400;                     // pixels CSS
+const HISTO_L = 380, HISTO_H = 260;         // pixels CSS
+const LARGEUR_CLASSE = 0.1, CLASSES = 30;   // histogramme de 0 à 3
+
+const boite = document.getElementById("boite");
+const histo = document.getElementById("histo");
+const ctx = preparer(boite, COTE_BOITE, COTE_BOITE);
+const ctxH = preparer(histo, HISTO_L, HISTO_H);
+let gaz, trace, cadence, accumulateur, dernier;
+
+// Canvas net sur les écrans à haute densité de pixels.
+function preparer(canvas, largeur, hauteur) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = largeur + "px";
+  canvas.style.height = hauteur + "px";
+  canvas.width = Math.round(largeur * dpr);
+  canvas.height = Math.round(hauteur * dpr);
+  const c = canvas.getContext("2d");
+  c.dpr = dpr;
+  return c;
+}
+
+function relancer() {
+  const n = parseInt(document.getElementById("disques").value, 10);
+  let r = parseFloat(document.getElementById("rayon").value);
+  let parLigne = 1;
+  while (parLigne * parLigne < n) parLigne++;
+  if (2 * r >= 1.0 / parLigne) r = 0.45 / parLigne;  // place insuffisante
+  const graine = parseInt(document.getElementById("graine").value, 10) || 1;
+  gaz = new Gaz(n, graine, r);
+  trace = [];
+  cadence = parseInt(document.getElementById("cadence").value, 10);
+  accumulateur = 0;
+  dernier = performance.now();
+}
+
+function dessinerBoite() {
+  const e = COTE_BOITE * ctx.dpr;           // pixels par unité de longueur
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, boite.width, boite.height);
+  // Repère du monde (y vers le haut) -> repère de l'écran (y vers le bas) :
+  // x_écran = e * x, y_écran = e - e * y.
+  ctx.setTransform(e, 0, 0, -e, 0, e);
+  if (document.getElementById("voirGrille").checked) {
+    ctx.strokeStyle = "#d8d8d8";
+    ctx.lineWidth = 1 / e;
+    ctx.beginPath();
+    for (let k = 1; k < gaz.cases; k++) {
+      const u = k * gaz.taille;
+      ctx.moveTo(u, 0); ctx.lineTo(u, 1);
+      ctx.moveTo(0, u); ctx.lineTo(1, u);
+    }
+    ctx.stroke();
+  }
+  ctx.fillStyle = COULEUR_DISQUE;
+  ctx.beginPath();
+  for (let i = 1; i < gaz.n; i++) {
+    ctx.moveTo(gaz.x[i] + gaz.r, gaz.y[i]);
+    ctx.arc(gaz.x[i], gaz.y[i], gaz.r, 0, 2 * Math.PI);
+  }
+  ctx.fill();
+  ctx.strokeStyle = COULEUR_TRACE;
+  ctx.lineWidth = 1.5 / e;
+  ctx.beginPath();
+  trace.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.stroke();
+  ctx.fillStyle = COULEUR_TRACE;
+  ctx.beginPath();
+  ctx.arc(gaz.x[0], gaz.y[0], 1.5 * gaz.r, 0, 2 * Math.PI);
+  ctx.fill();
+}
+
+function dessinerHistogramme() {
+  const d = ctxH.dpr, L = HISTO_L, H = HISTO_H;
+  const g = 34, b = 28, haut = 10, dr = 8;    // marges
+  ctxH.setTransform(d, 0, 0, d, 0, 0);
+  ctxH.clearRect(0, 0, L, H);
+  const comptes = histogramme(gaz.vitesses(), LARGEUR_CLASSE, CLASSES);
+  const s2 = gaz.energie() / gaz.n;
+  const modele = [];                          // n * largeur * f(v)
+  for (let k = 0; k <= 300; k++) {
+    const v = 3 * k / 300;
+    modele.push(gaz.n * LARGEUR_CLASSE * v / s2 * Math.exp(-v * v / (2 * s2)));
+  }
+  const ymax = Math.max(...comptes, ...modele) * 1.1;
+  const X = (v) => g + (L - g - dr) * v / 3;
+  const Y = (c) => H - b - (H - b - haut) * c / ymax;
+  ctxH.fillStyle = COULEUR_DISQUE;
+  comptes.forEach((c, k) => {
+    const x0 = X(k * LARGEUR_CLASSE) + 1, x1 = X((k + 1) * LARGEUR_CLASSE) - 1;
+    ctxH.fillRect(x0, Y(c), x1 - x0, Y(0) - Y(c));
+  });
+  ctxH.strokeStyle = COULEUR_TRACE;
+  ctxH.lineWidth = 2;
+  ctxH.beginPath();
+  modele.forEach((c, k) => {
+    const x = X(3 * k / 300), y = Y(c);
+    if (k) ctxH.lineTo(x, y); else ctxH.moveTo(x, y);
+  });
+  ctxH.stroke();
+  ctxH.strokeStyle = "#555";
+  ctxH.lineWidth = 1;
+  ctxH.beginPath();
+  ctxH.moveTo(g, Y(0)); ctxH.lineTo(L - dr, Y(0));
+  ctxH.stroke();
+  ctxH.fillStyle = "#555";
+  ctxH.font = "11px Segoe UI, Helvetica, Arial, sans-serif";
+  ctxH.textAlign = "center";
+  for (let v = 0; v <= 3; v += 0.5) {
+    ctxH.fillText(v.toFixed(1).replace(".", ","), X(v), H - b + 14);
+  }
+  ctxH.fillText("vitesse", X(1.5), H - 2);
+  ctxH.save();
+  ctxH.translate(11, (H - b) / 2);
+  ctxH.rotate(-Math.PI / 2);
+  ctxH.fillText("nombre de disques", 0, 0);
+  ctxH.restore();
+}
+
+function afficherEtat() {
+  const t = gaz.nPas * DT;
+  document.getElementById("etat").textContent =
+    `temps simulé : ${t.toFixed(2).replace(".", ",")} ; chocs entre ` +
+    `disques : ${gaz.chocs} ; énergie : ` +
+    `${gaz.energie().toFixed(6).replace(".", ",")}`;
+}
+
+// Boucle à pas fixe (chapitre 2) : « cadence » pas de calcul par seconde.
+function boucle(maintenant) {
+  accumulateur += Math.min((maintenant - dernier) / 1000, 0.25);
+  dernier = maintenant;
+  while (accumulateur >= 1 / cadence) {
+    gaz.pas();
+    trace.push([gaz.x[0], gaz.y[0]]);
+    if (trace.length > 1500) trace.shift();
+    accumulateur -= 1 / cadence;
+  }
+  dessinerBoite();
+  dessinerHistogramme();
+  afficherEtat();
+  requestAnimationFrame(boucle);
+}
+
+for (const id of ["graine", "disques", "rayon", "cadence"]) {
+  document.getElementById(id).addEventListener("change", relancer);
+}
+document.getElementById("relancer").addEventListener("click", relancer);
+relancer();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
