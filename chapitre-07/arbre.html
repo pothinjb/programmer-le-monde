@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Un arbre paramétrable</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 760px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 13px;
+              align-items: center; margin-bottom: 8px; }
+  input[type=number] { width: 56px; }
+  input[type=range] { width: 110px; }
+  .eteint { opacity: 0.4; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px; }
+</style>
+</head>
+<body>
+<h1>Un arbre paramétrable</h1>
+<div class="reglages">
+  <label>modèle <select id="modele">
+    <option value="arbre">arbre récursif</option>
+    <option value="a">plante a</option>
+    <option value="b">plante b</option>
+    <option value="c">plante c</option>
+    <option value="d">plante d</option>
+    <option value="e">plante e</option>
+    <option value="f">plante f</option>
+    <option value="hasard">plante au hasard</option>
+  </select></label>
+  <label>graine <input id="graine" type="number" value="1" min="1"></label>
+  <button id="pousser">Faire pousser</button>
+</div>
+<div class="reglages">
+  <label>étapes <input id="etapes" type="range" min="0" max="14"
+         value="10"> <span id="vEtapes"></span></label>
+  <label>angle <input id="angle" type="range" min="0" max="90" step="0.1"
+         value="25"> <span id="vAngle"></span>°</label>
+  <label id="lRapport">rapport <input id="rapport" type="range"
+         min="0.3" max="0.9" step="0.01" value="0.7">
+         <span id="vRapport"></span></label>
+  <label id="lHasard">hasard <input id="hasard" type="range" min="0"
+         max="0.5" step="0.01" value="0"> <span id="vHasard"></span></label>
+</div>
+<canvas id="vue"></canvas>
+<div class="legende">
+  Arbre récursif : chaque branche porte deux branches plus courtes (rapport)
+  tournées de l'angle choisi ; « étapes » est la profondeur. Plantes :
+  L-systèmes à crochets, réécrits le nombre d'étapes indiqué puis dessinés
+  par la tortue. Le hasard fait varier angles et longueurs.
+</div>
+<div class="etat" id="etat"></div>
+
+<script src="../chapitre-03/generateur.js"></script>
+<script src="plantes.js"></script>
+<script>
+const LARGEUR = 720, HAUTEUR = 540, MARGE = 16;     // pixels CSS
+const MAX_SYMBOLES = 2000000;     // au-delà, la réécriture s'arrête
+const canvas = document.getElementById("vue");
+const dpr = window.devicePixelRatio || 1;          // écrans à haute densité
+canvas.style.width = LARGEUR + "px";
+canvas.style.height = HAUTEUR + "px";
+canvas.width = Math.round(LARGEUR * dpr);
+canvas.height = Math.round(HAUTEUR * dpr);
+const ctx = canvas.getContext("2d");
+ctx.scale(dpr, dpr);
+
+const $ = (id) => document.getElementById(id);
+const champs = ["etapes", "angle", "rapport", "hasard"];
+
+function lire() {
+  return {
+    modele: $("modele").value,
+    graine: Math.max(1, parseInt($("graine").value, 10) || 1),
+    etapes: parseInt($("etapes").value, 10),
+    angle: parseFloat($("angle").value),
+    rapport: parseFloat($("rapport").value),
+    hasard: parseFloat($("hasard").value),
+  };
+}
+
+// Les segments à dessiner, et un texte qui les décrit
+function calculer(r) {
+  if (r.modele === "arbre") {
+    const segs = arbre(r.etapes, r.angle, r.rapport, r.hasard, r.graine);
+    return { segs, texte: `${segs.length} branches` };
+  }
+  const [axiome, regles] = r.modele === "hasard" ? HASARD : PLANTES[r.modele];
+  const gen = new ParkMiller(graineTroncon(r.graine));  // comme deriver()
+  let mot = axiome, faites = 0;
+  while (faites < r.etapes && mot.length <= MAX_SYMBOLES) {
+    mot = reecrire(mot, regles, gen);
+    faites++;
+  }
+  const segs = tortue(mot, r.angle);
+  let texte = `${mot.length} symboles, ${segs.length} traits`;
+  if (faites < r.etapes) {
+    texte += ` (arrêt après ${faites} étapes : mot trop long)`;
+  }
+  return { segs, texte };
+}
+
+function dessiner(segs, arbreRecursif, profondeurMax) {
+  ctx.clearRect(0, 0, LARGEUR, HAUTEUR);
+  if (segs.length === 0) return;
+  let xmin = Infinity, xmax = -Infinity, ymin = Infinity, ymax = -Infinity;
+  for (const [x1, y1, x2, y2] of segs) {
+    xmin = Math.min(xmin, x1, x2); xmax = Math.max(xmax, x1, x2);
+    ymin = Math.min(ymin, y1, y2); ymax = Math.max(ymax, y1, y2);
+  }
+  const echelle = Math.min((LARGEUR - 2 * MARGE) / Math.max(xmax - xmin, 1e-9),
+                           (HAUTEUR - 2 * MARGE) / Math.max(ymax - ymin, 1e-9));
+  const ox = LARGEUR / 2 - echelle * (xmin + xmax) / 2;  // centré en x,
+  const oy = HAUTEUR - MARGE + echelle * ymin;            // posé en bas
+  ctx.lineCap = "round";
+  for (const s of segs) {
+    if (arbreRecursif) {          // tronc brun et épais, rameaux verts
+      const p = s[4] / profondeurMax;       // 1 pour le tronc
+      ctx.lineWidth = Math.max(0.6, 7 * p * p);
+      ctx.strokeStyle = s[4] <= 2 ? "#3C8D2F" : "#6B4F3A";
+    } else {
+      ctx.lineWidth = 0.9;
+      ctx.strokeStyle = "#2F7A2A";
+    }
+    ctx.beginPath();
+    ctx.moveTo(ox + echelle * s[0], oy - echelle * s[1]);
+    ctx.lineTo(ox + echelle * s[2], oy - echelle * s[3]);
+    ctx.stroke();
+  }
+}
+
+function afficher() {
+  const r = lire();
+  $("vEtapes").textContent = r.etapes;
+  $("vAngle").textContent = r.angle.toFixed(1);
+  $("vRapport").textContent = r.rapport.toFixed(2);
+  $("vHasard").textContent = r.hasard.toFixed(2);
+  const recursif = r.modele === "arbre";
+  $("lRapport").className = recursif ? "" : "eteint";
+  $("lHasard").className = recursif ? "" : "eteint";
+  const t0 = performance.now();
+  const { segs, texte } = calculer(r);
+  dessiner(segs, recursif, Math.max(1, r.etapes));
+  const ms = performance.now() - t0;
+  $("etat").textContent = `${texte} ; calcul et dessin : ` +
+                          `${ms.toFixed(0)} ms.`;
+}
+
+// Changer de modèle : reprendre les réglages de la plante choisie
+$("modele").addEventListener("change", () => {
+  const m = $("modele").value;
+  if (m === "arbre") {
+    $("etapes").max = 14; $("etapes").value = 10; $("angle").value = 25;
+  } else {
+    const [, , n, angle] = m === "hasard" ? HASARD : PLANTES[m];
+    $("etapes").max = 8; $("etapes").value = n; $("angle").value = angle;
+  }
+  afficher();
+});
+for (const id of champs.concat(["graine"])) {
+  $(id).addEventListener("input", afficher);
+}
+
+// Faire pousser : les étapes défilent de 0 à la valeur choisie, une
+// toutes les 0,4 s (horloge de requestAnimationFrame)
+let pousse = null;
+$("pousser").addEventListener("click", () => {
+  pousse = { cible: parseInt($("etapes").value, 10), debut: null };
+  requestAnimationFrame(croitre);
+});
+function croitre(instant) {
+  if (pousse === null) return;
+  if (pousse.debut === null) pousse.debut = instant;
+  const etape = Math.min(pousse.cible,
+                         Math.floor((instant - pousse.debut) / 400));
+  if (String(etape) !== $("etapes").value) {
+    $("etapes").value = etape;
+    afficher();
+  }
+  if (etape < pousse.cible) requestAnimationFrame(croitre);
+  else pousse = null;
+}
+
+// Réglages dans l'adresse, par exemple
+// arbre.html#modele=arbre&etapes=12&angle=30&rapport=0.75&hasard=0.3&graine=7
+function lireAdresse() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  if (p.has("modele")) {
+    $("modele").value = p.get("modele");
+    $("modele").dispatchEvent(new Event("change"));
+  }
+  for (const id of champs.concat(["graine"])) {
+    if (p.has(id)) $(id).value = p.get(id);
+  }
+}
+lireAdresse();
+afficher();
+</script>
+</body>
+</html>
