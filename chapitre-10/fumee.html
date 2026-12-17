@@ -1,0 +1,289 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>De la fumée dans une boîte</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 880px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .scene { display: flex; gap: 18px; align-items: flex-start; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; cursor: crosshair;
+           touch-action: none; }
+  .reglages { display: grid; grid-template-columns: auto 1fr;
+              gap: 7px 10px; font-size: 13px; align-items: center;
+              min-width: 330px; }
+  .reglages input[type=range] { width: 130px; vertical-align: middle; }
+  .boutons { display: flex; gap: 8px; margin-top: 10px; }
+  .etat { font-size: 13px; line-height: 1.5; margin-top: 12px; }
+  .legende { font-size: 12px; color: #555; margin-top: 10px;
+             max-width: 380px; }
+</style>
+</head>
+<body>
+<h1>De la fumée dans une boîte : la méthode « Stable Fluids »</h1>
+<div class="scene">
+  <canvas id="boite"></canvas>
+  <div>
+    <div class="reglages">
+      <label for="resolution">Grille</label>
+      <select id="resolution">
+        <option value="32">32 × 64 cellules</option>
+        <option value="48">48 × 96 cellules</option>
+        <option value="64" selected>64 × 128 cellules</option>
+        <option value="96">96 × 192 cellules</option>
+        <option value="128">128 × 256 cellules</option>
+      </select>
+      <label for="flottabilite">Flottabilité</label>
+      <span><input id="flottabilite" type="range" min="0" max="12"
+             step="0.5" value="4"> <span id="flottabiliteValeur"></span></span>
+      <label for="confinement">Confinement</label>
+      <span><input id="confinement" type="range" min="0" max="10"
+             step="0.5" value="3"> <span id="confinementValeur"></span></span>
+      <label for="bruit">Courant d'air</label>
+      <span><input id="bruit" type="range" min="0" max="1" step="0.05"
+             value="0"> <span id="bruitValeur"></span></span>
+      <label for="viscosite">Viscosité</label>
+      <select id="viscosite">
+        <option value="0" selected>nulle</option>
+        <option value="0.0001">0,0001</option>
+        <option value="0.001">0,001</option>
+        <option value="0.01">0,01</option>
+      </select>
+      <label for="iterations">Itérations</label>
+      <select id="iterations">
+        <option value="5">5</option>
+        <option value="10">10</option>
+        <option value="20" selected>20</option>
+        <option value="40">40</option>
+        <option value="80">80</option>
+      </select>
+      <label for="cadence">Vitesse</label>
+      <select id="cadence">
+        <option value="25">un quart du temps réel</option>
+        <option value="50">la moitié du temps réel</option>
+        <option value="100" selected>temps réel (100 pas/s)</option>
+      </select>
+      <label for="palette">Couleurs</label>
+      <select id="palette">
+        <option value="fumee" selected>fumée</option>
+        <option value="feu">feu</option>
+      </select>
+      <label><input id="fleches" type="checkbox"> Vitesses</label>
+      <span></span>
+    </div>
+    <div class="boutons">
+      <button id="relancer">Relancer</button>
+      <button id="pause">Pause</button>
+    </div>
+    <div class="etat" id="etat"></div>
+    <div class="legende">Une source, en bas, émet une fumée chaude que la
+      poussée d'Archimède fait monter. Faites glisser la souris dans la
+      boîte pour pousser l'air et y ajouter de la fumée. Changer la grille
+      relance la simulation ; les autres réglages s'appliquent aussitôt.
+      La palette « feu » ne change que les couleurs, pas le calcul.</div>
+  </div>
+</div>
+
+<script src="../chapitre-03/generateur.js"></script>
+<script src="fluide.js"></script>
+<script>
+const LARGEUR = 300, HAUTEUR = 600, DT = 0.01;
+const $ = (id) => document.getElementById(id);
+const toile = $("boite");
+const ctx = preparer(toile, LARGEUR, HAUTEUR);
+const image = document.createElement("canvas");   // une cellule, un pixel
+let f, donnees, accumulateur = 0, avant, enPause = false, duree = 0;
+const souris = { active: false, x: 0, y: 0, dx: 0, dy: 0 };
+
+// Canvas net sur les écrans à haute densité de pixels.
+function preparer(canvas, largeur, hauteur) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = largeur + "px";
+  canvas.style.height = hauteur + "px";
+  canvas.width = Math.round(largeur * dpr);
+  canvas.height = Math.round(hauteur * dpr);
+  const c = canvas.getContext("2d");
+  c.dpr = dpr;
+  return c;
+}
+
+function lireReglages() {
+  for (const cle of ["flottabilite", "confinement", "bruit"]) {
+    $(cle + "Valeur").textContent = $(cle).value.replace(".", ",");
+  }
+  return { dt: DT, flottabilite: parseFloat($("flottabilite").value),
+    confinement: parseFloat($("confinement").value),
+    bruit: parseFloat($("bruit").value),
+    viscosite: parseFloat($("viscosite").value),
+    iterations: parseInt($("iterations").value, 10) };
+}
+
+// Les réglages changent en cours de route, sauf la grille.
+function appliquer() {
+  const r = lireReglages();
+  f.flottabilite = r.flottabilite; f.confinement = r.confinement;
+  f.bruit = r.bruit; f.viscosite = r.viscosite; f.iterations = r.iterations;
+}
+
+function relancer() {
+  const nx = parseInt($("resolution").value, 10);
+  f = new Fluide(nx, 2 * nx, lireReglages());
+  image.width = nx;
+  image.height = 2 * nx;
+  donnees = image.getContext("2d").createImageData(nx, 2 * nx);
+  accumulateur = 0;
+}
+
+// La souris pousse l'air et ajoute de la fumée autour d'elle.
+function pousser() {
+  if (!souris.active) return;
+  const i0 = Math.round(souris.x * f.nx + 0.5);
+  const j0 = Math.round(souris.y * f.nx + 0.5);
+  const r = Math.max(2, Math.round(f.nx / 24));
+  for (let i = i0 - r; i <= i0 + r; i++) {
+    for (let j = j0 - r; j <= j0 + r; j++) {
+      if (i < 1 || i > f.nx || j < 1 || j > f.ny) continue;
+      if ((i - i0) ** 2 + (j - j0) ** 2 > r * r) continue;
+      f.u[i][j] += souris.dx / DT * 0.5;
+      f.v[i][j] += souris.dy / DT * 0.5;
+      f.s[i][j] = Math.max(f.s[i][j], 0.8);
+    }
+  }
+  souris.dx = 0;
+  souris.dy = 0;
+}
+
+function avancer() {
+  pousser();
+  const t0 = performance.now();
+  f.pas();
+  duree = 0.9 * duree + 0.1 * (performance.now() - t0);
+}
+
+// Palette : la fumée assombrit le fond blanc ; le feu passe du noir au
+// rouge, à l'orange puis au jaune pâle.
+function couleur(q, feu) {
+  q = Math.min(1, Math.max(0, q * 2.2));
+  if (!feu) {
+    return [255 - 230 * q, 255 - 225 * q, 255 - 205 * q];
+  }
+  return [Math.min(255, 40 + 600 * q), Math.min(255, 20 + 420 * q * q),
+          Math.min(255, 15 + 260 * q * q * q)];
+}
+
+function dessiner() {
+  const nx = f.nx, ny = f.ny, feu = $("palette").value === "feu";
+  const d = donnees.data;
+  for (let j = 1; j <= ny; j++) {
+    for (let i = 1; i <= nx; i++) {
+      const k = 4 * ((ny - j) * nx + (i - 1));   // ligne du haut d'abord
+      const [r, g, b] = couleur(f.s[i][j], feu);
+      d[k] = r; d[k + 1] = g; d[k + 2] = b; d[k + 3] = 255;
+    }
+  }
+  image.getContext("2d").putImageData(donnees, 0, 0);
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = true;
+  ctx.drawImage(image, 0, 0, toile.width, toile.height);
+  if ($("fleches").checked) dessinerFleches(feu);
+  const t = (f.n * f.dt).toFixed(2).replace(".", ",");
+  const [total] = f.mesures();
+  $("etat").innerHTML = `temps simulé : ${t} s<br>pas effectués : ${f.n}`
+    + `<br>fumée dans la boîte : ${total.toFixed(3).replace(".", ",")}`
+    + `<br>calcul d'un pas : ${duree.toFixed(1).replace(".", ",")} ms`;
+}
+
+// Une flèche toutes les « pas » cellules ; 1 unité de vitesse = 4 cellules.
+function dessinerFleches(feu) {
+  const e = toile.width / f.nx, pas = Math.max(2, Math.round(f.nx / 16));
+  ctx.strokeStyle = feu ? "#9ecbff" : "#F47230";
+  ctx.lineWidth = 1.2 * ctx.dpr;
+  ctx.beginPath();
+  for (let i = Math.ceil(pas / 2); i <= f.nx; i += pas) {
+    for (let j = Math.ceil(pas / 2); j <= f.ny; j += pas) {
+      const x = (i - 0.5) * e, y = toile.height - (j - 0.5) * e;
+      const ex = 4 * f.u[i][j] * e, ey = -4 * f.v[i][j] * e;
+      const l = Math.sqrt(ex * ex + ey * ey);
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + ex, y + ey);
+      if (l > 3 * ctx.dpr) {                  // pointe de la flèche
+        const p = Math.min(0.35 * l, 5 * ctx.dpr) / l;
+        ctx.moveTo(x + ex - p * (ex - 0.5 * ey), y + ey - p * (ey + 0.5 * ex));
+        ctx.lineTo(x + ex, y + ey);
+        ctx.lineTo(x + ex - p * (ex + 0.5 * ey), y + ey - p * (ey - 0.5 * ex));
+      }
+    }
+  }
+  ctx.stroke();
+}
+
+// Boucle d'animation à pas fixe (chapitre 2) : la simulation avance d'un
+// nombre entier de pas ; l'ajout est plafonné à un quart de seconde.
+function boucle(maintenant) {
+  if (!enPause) {
+    accumulateur += Math.min((maintenant - avant) / 1000, 0.25);
+    const intervalle = 1 / parseInt($("cadence").value, 10);
+    while (accumulateur >= intervalle) {
+      avancer();
+      accumulateur -= intervalle;
+    }
+  }
+  avant = maintenant;
+  dessiner();
+  requestAnimationFrame(boucle);
+}
+
+function position(evenement) {
+  const cadre = toile.getBoundingClientRect();
+  return [(evenement.clientX - cadre.left) / cadre.width,
+          (cadre.bottom - evenement.clientY) / cadre.height * 2];
+}
+toile.addEventListener("pointerdown", (e) => {
+  [souris.x, souris.y] = position(e);
+  souris.active = true;
+  toile.setPointerCapture(e.pointerId);
+});
+toile.addEventListener("pointermove", (e) => {
+  if (!souris.active) return;
+  const [x, y] = position(e);
+  souris.dx += x - souris.x;
+  souris.dy += y - souris.y;
+  souris.x = x;
+  souris.y = y;
+});
+toile.addEventListener("pointerup", () => { souris.active = false; });
+
+$("resolution").addEventListener("change", relancer);
+for (const cle of ["flottabilite", "confinement", "bruit"]) {
+  $(cle).addEventListener("input", appliquer);
+}
+for (const cle of ["viscosite", "iterations"]) {
+  $(cle).addEventListener("change", appliquer);
+}
+$("relancer").addEventListener("click", relancer);
+$("pause").addEventListener("click", () => {
+  enPause = !enPause;
+  $("pause").textContent = enPause ? "Reprendre" : "Pause";
+});
+
+// Un état de départ peut être donné dans l'adresse, par exemple
+// fumee.html#resolution=96&confinement=5&avance=400&pause=1.
+const adresse = new URLSearchParams(location.hash.slice(1));
+for (const cle of ["resolution", "flottabilite", "confinement", "bruit",
+                   "viscosite", "iterations", "palette"]) {
+  if (adresse.has(cle)) $(cle).value = adresse.get(cle);
+}
+if (adresse.get("fleches") === "1") $("fleches").checked = true;
+if (adresse.get("pause") === "1") {
+  enPause = true;
+  $("pause").textContent = "Reprendre";
+}
+relancer();
+const avance = parseInt(adresse.get("avance") || "0", 10);
+for (let p = 0; p < avance; p++) avancer();
+avant = performance.now();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
