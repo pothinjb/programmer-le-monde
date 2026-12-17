@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Une nuée de boids</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 880px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: grid; grid-template-columns: repeat(3, auto 1fr);
+              gap: 6px 12px; font-size: 13px; align-items: center;
+              margin-bottom: 10px; }
+  .reglages input[type=range] { width: 110px; }
+  .reglages button { justify-self: start; }
+  .scene { display: flex; gap: 16px; align-items: flex-start; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px;
+                    max-width: 270px; }
+  .etat { font-size: 13px; color: #191919; line-height: 1.5; }
+</style>
+</head>
+<body>
+<h1>Une nuée de boids : séparation, alignement, cohésion</h1>
+<div class="reglages">
+  <label for="separation">Séparation</label>
+  <span><input id="separation" type="range" min="0" max="5" step="0.1"
+         value="1.5"> <span id="separationValeur"></span></span>
+  <label for="alignement">Alignement</label>
+  <span><input id="alignement" type="range" min="0" max="3" step="0.1"
+         value="1"> <span id="alignementValeur"></span></span>
+  <label for="cohesion">Cohésion</label>
+  <span><input id="cohesion" type="range" min="0" max="3" step="0.1"
+         value="0.5"> <span id="cohesionValeur"></span></span>
+  <label for="rayon">Rayon</label>
+  <span><input id="rayon" type="range" min="2" max="30" step="1"
+         value="6"> <span id="rayonValeur"></span></span>
+  <label for="champ">Champ (°)</label>
+  <span><input id="champ" type="range" min="30" max="360" step="10"
+         value="270"> <span id="champValeur"></span></span>
+  <label for="bruit">Bruit</label>
+  <span><input id="bruit" type="range" min="0" max="20" step="0.5"
+         value="0"> <span id="bruitValeur"></span></span>
+  <label for="boids">Boids</label>
+  <select id="boids">
+    <option>50</option><option>100</option><option selected>200</option>
+    <option>400</option><option>800</option>
+  </select>
+  <label for="graine">Graine</label>
+  <input id="graine" type="number" value="1" min="1" style="width:60px">
+  <label for="cadence">Vitesse</label>
+  <select id="cadence">
+    <option value="20">20 pas par seconde</option>
+    <option value="60" selected>60 pas par seconde</option>
+    <option value="120">120 pas par seconde</option>
+  </select>
+  <label><input id="voir" type="checkbox"> Champ d'un boid</label>
+  <label><input id="chasse" type="checkbox"> Prédateur (souris)</label>
+  <button id="relancer">Relancer</button>
+  <button id="pause">Pause</button>
+</div>
+<div class="scene">
+  <canvas id="ciel"></canvas>
+  <div>
+    <canvas id="courbe"></canvas>
+    <div class="legende">Paramètre d'ordre au cours des 60 dernières
+      secondes simulées : 1 si tous les boids volent dans la même
+      direction, proche de 0 s'ils vont dans tous les sens.</div>
+    <div class="etat" id="etat"></div>
+    <div class="legende">Le ciel est refermé en tore : un boid qui sort
+      d'un côté revient par le côté opposé. Avec « Champ d'un boid », le
+      boid orange montre son champ de vision ; les voisins qu'il perçoit
+      sont en bleu foncé.</div>
+  </div>
+</div>
+
+<script src="../chapitre-03/generateur.js"></script>
+<script src="boids.js"></script>
+<script>
+const BLEU = "#257DE0", ORANGE = "#F47230", FONCE = "#0E3D7E";
+const COTE = 100.0, PIXELS = 560;              // ciel : 100 x 100 unités
+const COURBE_L = 270, COURBE_H = 150, HISTOIRE = 600;
+const $ = (id) => document.getElementById(id);
+const ctx = preparer($("ciel"), PIXELS, PIXELS);
+const ctxC = preparer($("courbe"), COURBE_L, COURBE_H);
+const NOMS = ["separation", "alignement", "cohesion", "rayon", "champ",
+              "bruit"];
+let nuee, ordres, groupes, accumulateur, avant, enPause = false;
+
+// Canvas net sur les écrans à haute densité de pixels.
+function preparer(canvas, largeur, hauteur) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = largeur + "px";
+  canvas.style.height = hauteur + "px";
+  canvas.width = Math.round(largeur * dpr);
+  canvas.height = Math.round(hauteur * dpr);
+  const c = canvas.getContext("2d");
+  c.dpr = dpr;
+  return c;
+}
+
+function lireReglages() {
+  const r = {};
+  for (const nom of NOMS) {
+    r[nom] = parseFloat($(nom).value);
+    $(nom + "Valeur").textContent = $(nom).value.replace(".", ",");
+  }
+  return r;
+}
+
+function relancer() {
+  const n = parseInt($("boids").value, 10);
+  const graine = parseInt($("graine").value, 10) || 1;
+  nuee = new Nuee(n, graine, COTE, lireReglages());
+  ordres = [nuee.ordre()];
+  groupes = nuee.groupes();
+  accumulateur = 0;
+}
+
+function avancer() {
+  nuee.pas();
+  ordres.push(nuee.ordre());
+  if (ordres.length > HISTOIRE) ordres.shift();
+  if (nuee.nPas % 10 === 0) groupes = nuee.groupes();
+}
+
+// Un boid est un triangle pointé dans le sens de sa vitesse : u est la
+// direction (vecteur de longueur 1), n la normale (-uy, ux).
+function triangle(b, taille) {
+  const v = Math.sqrt(b.vx * b.vx + b.vy * b.vy);
+  const ux = b.vx / v, uy = b.vy / v, nx = -uy, ny = ux;
+  ctx.moveTo(b.x + 2 * taille * ux, b.y + 2 * taille * uy);
+  ctx.lineTo(b.x - taille * ux + taille * nx, b.y - taille * uy + taille * ny);
+  ctx.lineTo(b.x - taille * ux - taille * nx, b.y - taille * uy - taille * ny);
+  ctx.closePath();
+}
+
+function dessinerCiel() {
+  const e = PIXELS * ctx.dpr / COTE;           // pixels par unité
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  // Repère du monde (y vers le haut) -> repère de l'écran (y vers le bas).
+  ctx.setTransform(e, 0, 0, -e, 0, COTE * e);
+  const premier = nuee.boids[0];
+  let vus = new Set();
+  if ($("voir").checked) {
+    nuee.preparer();
+    vus = new Set(premier.percevoir(nuee, nuee.candidats(premier))
+                         .map((v) => v[0]));
+    const cap = Math.atan2(premier.vy, premier.vx);
+    const demi = nuee.r.champ / 2 * Math.PI / 180;
+    ctx.fillStyle = "rgba(244, 114, 48, 0.15)";
+    ctx.beginPath();
+    ctx.moveTo(premier.x, premier.y);
+    ctx.arc(premier.x, premier.y, nuee.r.rayon, cap - demi, cap + demi);
+    ctx.closePath();
+    ctx.fill();
+  }
+  for (const [couleur, choisir] of [
+      [BLEU, (b) => b !== premier && !vus.has(b)],
+      [FONCE, (b) => vus.has(b)]]) {
+    ctx.fillStyle = couleur;
+    ctx.beginPath();
+    for (const b of nuee.boids) if (choisir(b)) triangle(b, 0.55);
+    ctx.fill();
+  }
+  if ($("voir").checked) {
+    ctx.fillStyle = ORANGE;
+    ctx.beginPath();
+    triangle(premier, 0.8);
+    ctx.fill();
+  }
+  if (nuee.predateur !== null) {
+    ctx.fillStyle = "#8B1A1A";
+    ctx.beginPath();
+    ctx.arc(nuee.predateur.x, nuee.predateur.y, 1.5, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+}
+
+function dessinerCourbe() {
+  const d = ctxC.dpr, L = COURBE_L, H = COURBE_H, g = 30, b = 18, h = 8;
+  ctxC.setTransform(d, 0, 0, d, 0, 0);
+  ctxC.clearRect(0, 0, L, H);
+  ctxC.strokeStyle = "#E7E7E7";
+  ctxC.fillStyle = "#666";
+  ctxC.font = "11px sans-serif";
+  ctxC.textAlign = "right";
+  for (const valeur of [0, 0.5, 1]) {
+    const y = H - b - valeur * (H - b - h);
+    ctxC.beginPath(); ctxC.moveTo(g, y); ctxC.lineTo(L - 4, y); ctxC.stroke();
+    ctxC.fillText(String(valeur).replace(".", ","), g - 5, y + 4);
+  }
+  ctxC.textAlign = "center";
+  ctxC.fillText("60 dernières secondes", (g + L) / 2, H - 4);
+  ctxC.strokeStyle = BLEU;
+  ctxC.lineWidth = 1.5;
+  ctxC.beginPath();
+  ordres.forEach((phi, k) => {
+    const x = g + (L - 4 - g) * k / (HISTOIRE - 1);
+    const y = H - b - phi * (H - b - h);
+    if (k === 0) ctxC.moveTo(x, y); else ctxC.lineTo(x, y);
+  });
+  ctxC.stroke();
+}
+
+function dessiner() {
+  dessinerCiel();
+  dessinerCourbe();
+  const t = nuee.nPas * DT;
+  $("etat").innerHTML = `temps simulé : ${t.toFixed(1).replace(".", ",")} s` +
+    `<br>paramètre d'ordre : ` +
+    `${ordres[ordres.length - 1].toFixed(3).replace(".", ",")}` +
+    `<br>groupes : ${groupes}`;
+}
+
+// Boucle d'animation à pas fixe (chapitre 2) : la nuée avance d'un nombre
+// entier de pas, quelle que soit la fréquence de l'écran.
+function boucle(maintenant) {
+  if (!enPause) {
+    accumulateur += Math.min((maintenant - avant) / 1000, 0.25);
+    const duree = 1 / parseInt($("cadence").value, 10);
+    while (accumulateur >= duree) {
+      avancer();
+      accumulateur -= duree;
+    }
+  }
+  avant = maintenant;
+  dessiner();
+  requestAnimationFrame(boucle);
+}
+
+for (const nom of NOMS) {
+  $(nom).addEventListener("input", () => {
+    Object.assign(nuee.r, lireReglages());
+  });
+}
+$("relancer").addEventListener("click", relancer);
+$("boids").addEventListener("change", relancer);
+$("pause").addEventListener("click", () => {
+  enPause = !enPause;
+  $("pause").textContent = enPause ? "Reprendre" : "Pause";
+});
+$("ciel").addEventListener("pointermove", (ev) => {
+  if (!$("chasse").checked) { nuee.predateur = null; return; }
+  const r = $("ciel").getBoundingClientRect();
+  nuee.predateur = { x: (ev.clientX - r.left) / r.width * COTE,
+                     y: COTE - (ev.clientY - r.top) / r.height * COTE };
+});
+$("ciel").addEventListener("pointerleave", () => { nuee.predateur = null; });
+$("chasse").addEventListener("change", () => { nuee.predateur = null; });
+
+// Un état de départ peut être donné dans l'adresse, par exemple
+// nuee.html#boids=200&graine=1&pas=600&voir=1&bruit=2 (« pause=1 » fige
+// la nuée dans cet état).
+const adresse = new URLSearchParams(location.hash.slice(1));
+for (const cle of [...NOMS, "boids", "graine"]) {
+  if (adresse.has(cle)) $(cle).value = adresse.get(cle);
+}
+if (adresse.get("voir") === "1") $("voir").checked = true;
+if (adresse.get("pause") === "1") {
+  enPause = true;
+  $("pause").textContent = "Reprendre";
+}
+relancer();
+for (let p = 0; p < parseInt(adresse.get("pas") || "0", 10); p++) avancer();
+avant = performance.now();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
