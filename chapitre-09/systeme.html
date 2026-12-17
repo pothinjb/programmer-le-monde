@@ -1,0 +1,255 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Le système solaire à N corps</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 880px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: grid; grid-template-columns: repeat(3, auto 1fr);
+              gap: 6px 12px; font-size: 13px; align-items: center;
+              margin-bottom: 10px; }
+  .reglages input[type=range] { width: 110px; }
+  .reglages button { justify-self: start; }
+  .scene { display: flex; gap: 16px; align-items: flex-start; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px;
+                    max-width: 270px; }
+  .etat { font-size: 13px; color: #191919; line-height: 1.5; }
+</style>
+</head>
+<body>
+<h1>Le système solaire : N corps qui s'attirent</h1>
+<div class="reglages">
+  <label for="scenario">Scénario</label>
+  <select id="scenario">
+    <option value="interne" selected>Soleil à Mars</option>
+    <option value="complet">Soleil à Neptune</option>
+    <option value="huit">Orbite en huit</option>
+  </select>
+  <label for="methode">Méthode</label>
+  <select id="methode">
+    <option value="verlet" selected>Verlet</option>
+    <option value="euler">Euler</option>
+  </select>
+  <label for="pas">Pas</label>
+  <select id="pas"></select>
+  <label for="jupiter">Masse de Jupiter</label>
+  <span><input id="jupiter" type="range" min="0" max="3" step="0.1"
+         value="0"> <span id="jupiterValeur"></span></span>
+  <label for="cadence">Vitesse</label>
+  <select id="cadence">
+    <option value="60">60 pas par seconde</option>
+    <option value="240" selected>240 pas par seconde</option>
+    <option value="1000">1 000 pas par seconde</option>
+    <option value="4000">4 000 pas par seconde</option>
+  </select>
+  <label><input id="traces" type="checkbox" checked> Traces</label>
+  <span></span>
+  <button id="relancer">Relancer</button>
+  <button id="pause">Pause</button>
+</div>
+<div class="scene">
+  <canvas id="ciel"></canvas>
+  <div>
+    <canvas id="courbe"></canvas>
+    <div class="legende">Écart relatif d'énergie depuis le départ, en
+      échelle logarithmique : il reste minuscule et borné avec la méthode
+      de Verlet, et grandit sans cesse avec celle d'Euler.</div>
+    <div class="etat" id="etat"></div>
+    <div class="legende">Les planètes partent de leur périhélie, sur des
+      orbites ramenées dans un même plan. Le curseur multiplie la masse
+      de Jupiter (jusqu'à 1 000 fois, presque celle du Soleil). Changer
+      la masse ou le scénario relance la simulation.</div>
+  </div>
+</div>
+
+<script src="gravitation.js"></script>
+<script>
+const COULEURS = ["#F2B701", "#8C8C8C", "#E8A33D", "#257DE0", "#C0392B",
+                  "#B5651D", "#D4B26A", "#2EA8A0", "#0E3D7E"];
+const PIXELS = 560, COURBE_L = 270, COURBE_H = 150, HISTOIRE = 600;
+const PAS = { interne: ["0.1", "0.5", "1", "2", "5", "10"],
+              complet: ["0.5", "1", "2", "5", "10", "20"],
+              huit: ["0.0005", "0.001", "0.005", "0.01", "0.05"] };
+const DEFAUT = { interne: "0.5", complet: "2", huit: "0.001" };
+const ETENDUE = { interne: 1.8, complet: 32, huit: 1.4 };   // demi-largeur
+const $ = (id) => document.getElementById(id);
+const ctx = preparer($("ciel"), PIXELS, PIXELS);
+const ctxC = preparer($("courbe"), COURBE_L, COURBE_H);
+let s, e0, ecarts, traces, accumulateur, avant, enPause = false;
+let tBase = 0, nBase = 0;               // pour changer de pas en route
+
+// Canvas net sur les écrans à haute densité de pixels.
+function preparer(canvas, largeur, hauteur) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = largeur + "px";
+  canvas.style.height = hauteur + "px";
+  canvas.width = Math.round(largeur * dpr);
+  canvas.height = Math.round(hauteur * dpr);
+  const c = canvas.getContext("2d");
+  c.dpr = dpr;
+  return c;
+}
+
+const facteurJupiter = () => Math.round(10 ** parseFloat($("jupiter").value));
+
+function remplirPas() {
+  const scenario = $("scenario").value;
+  $("pas").innerHTML = PAS[scenario].map((p) =>
+    `<option value="${p}"${p === DEFAUT[scenario] ? " selected" : ""}>`
+    + `${p.replace(".", ",")}${scenario === "huit" ? "" : " jour"}`
+    + `${scenario !== "huit" && parseFloat(p) > 1 ? "s" : ""}</option>`)
+    .join("");
+}
+
+function relancer() {
+  $("jupiterValeur").textContent = "× " + facteurJupiter();
+  s = creer($("scenario").value, { jupiter: facteurJupiter() });
+  e0 = s.energie();
+  ecarts = [];
+  traces = s.corps.map(() => []);
+  accumulateur = 0;
+  tBase = 0; nBase = 0;
+}
+
+const dt = () => parseFloat($("pas").value);
+const temps = () => tBase + (s.n - nBase) * dt();   // t = tBase + n dt
+
+function avancer() {
+  if ($("methode").value === "euler") s.pasEuler(dt()); else s.pas(dt());
+  s.corps.forEach((c, i) => {
+    traces[i].push([c.x, c.y]);
+    if (traces[i].length > 3000) traces[i].shift();
+  });
+}
+
+function dessinerCiel() {
+  const demi = ETENDUE[$("scenario").value];
+  const e = PIXELS * ctx.dpr / (2 * demi);            // pixels par unité
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, ctx.canvas.width, ctx.canvas.height);
+  // Repère du monde (y vers le haut, origine au centre) -> écran.
+  ctx.setTransform(e, 0, 0, -e, PIXELS * ctx.dpr / 2, PIXELS * ctx.dpr / 2);
+  const huit = $("scenario").value === "huit";
+  s.corps.forEach((c, i) => {
+    const couleur = huit ? COULEURS[[3, 4, 7][i]] : COULEURS[i];
+    if ($("traces").checked && traces[i].length > 1) {
+      ctx.strokeStyle = couleur;
+      ctx.globalAlpha = 0.5;
+      ctx.lineWidth = 1.2 * ctx.dpr / e;
+      ctx.beginPath();
+      traces[i].forEach(([x, y], k) => {
+        if (k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    const rayon = (i === 0 && !huit ? 7 : huit ? 6 : 4) * ctx.dpr / e;
+    ctx.fillStyle = couleur;
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, rayon, 0, 2 * Math.PI);
+    ctx.fill();
+  });
+}
+
+function dessinerCourbe() {
+  const d = ctxC.dpr, L = COURBE_L, H = COURBE_H, g = 38, b = 18, h = 8;
+  const bas = -12, haut = 0;                      // de 1e-12 à 1
+  const yDe = (v) => H - b - (v - bas) / (haut - bas) * (H - b - h);
+  ctxC.setTransform(d, 0, 0, d, 0, 0);
+  ctxC.clearRect(0, 0, L, H);
+  ctxC.strokeStyle = "#E7E7E7";
+  ctxC.fillStyle = "#666";
+  ctxC.font = "11px sans-serif";
+  ctxC.textAlign = "right";
+  for (const p of [-12, -9, -6, -3, 0]) {
+    const y = yDe(p);
+    ctxC.beginPath(); ctxC.moveTo(g, y); ctxC.lineTo(L - 4, y); ctxC.stroke();
+    ctxC.fillText(p === 0 ? "1" : `1e${p}`, g - 5, y + 4);
+  }
+  ctxC.textAlign = "center";
+  ctxC.fillText("écart d'énergie (dernières images)", (g + L) / 2, H - 4);
+  ctxC.strokeStyle = "#F47230";
+  ctxC.lineWidth = 1.5;
+  ctxC.beginPath();
+  ecarts.forEach((v, k) => {
+    const x = g + (L - 4 - g) * k / (HISTOIRE - 1);
+    const y = yDe(Math.max(bas, Math.min(haut, v)));
+    if (k === 0) ctxC.moveTo(x, y); else ctxC.lineTo(x, y);
+  });
+  ctxC.stroke();
+}
+
+function dessiner() {
+  const de = Math.abs(s.energie() / e0 - 1);
+  ecarts.push(de > 0 ? Math.log10(de) : -12);
+  if (ecarts.length > HISTOIRE) ecarts.shift();
+  dessinerCiel();
+  dessinerCourbe();
+  const huit = $("scenario").value === "huit";
+  const t = huit ? temps().toFixed(2) : (temps() / 365.25).toFixed(2);
+  $("etat").innerHTML = `temps simulé : ${t.replace(".", ",")}`
+    + (huit ? "" : " ans") + `<br>pas effectués : ${s.n}`
+    + `<br>écart d'énergie : ${ecrire(de).replace(".", ",")}`;
+}
+
+// Boucle d'animation à pas fixe (chapitre 2) : le système avance d'un
+// nombre entier de pas, quelle que soit la fréquence de l'écran.
+function boucle(maintenant) {
+  if (!enPause) {
+    accumulateur += Math.min((maintenant - avant) / 1000, 0.25);
+    const duree = 1 / parseInt($("cadence").value, 10);
+    while (accumulateur >= duree) {
+      avancer();
+      accumulateur -= duree;
+    }
+  }
+  avant = maintenant;
+  dessiner();
+  requestAnimationFrame(boucle);
+}
+
+$("scenario").addEventListener("change", () => { remplirPas(); relancer(); });
+$("jupiter").addEventListener("change", relancer);
+$("jupiter").addEventListener("input", () => {
+  $("jupiterValeur").textContent = "× " + facteurJupiter();
+});
+$("pas").addEventListener("change", () => {
+  tBase = temps(); nBase = s.n;            // le temps déjà simulé est gardé
+});
+$("relancer").addEventListener("click", relancer);
+$("pause").addEventListener("click", () => {
+  enPause = !enPause;
+  $("pause").textContent = enPause ? "Reprendre" : "Pause";
+});
+
+// Un état de départ peut être donné dans l'adresse, par exemple
+// systeme.html#scenario=complet&pas=2&jupiter=2&avance=20000 (le curseur
+// « jupiter » est le logarithme du facteur ; « pause=1 » fige l'image).
+const adresse = new URLSearchParams(location.hash.slice(1));
+if (adresse.has("scenario")) $("scenario").value = adresse.get("scenario");
+remplirPas();
+for (const cle of ["methode", "pas", "jupiter"]) {
+  if (adresse.has(cle)) $(cle).value = adresse.get(cle);
+}
+if (adresse.get("pause") === "1") {
+  enPause = true;
+  $("pause").textContent = "Reprendre";
+}
+relancer();
+const avance = parseInt(adresse.get("avance") || "0", 10);
+for (let p = 0; p < avance; p++) {
+  avancer();
+  if (p % Math.max(1, Math.floor(avance / HISTOIRE)) === 0) {
+    const de = Math.abs(s.energie() / e0 - 1);
+    ecarts.push(de > 0 ? Math.log10(de) : -12);
+    if (ecarts.length > HISTOIRE) ecarts.shift();
+  }
+}
+avant = performance.now();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
