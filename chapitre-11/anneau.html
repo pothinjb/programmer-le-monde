@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Des voitures sur un anneau</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 880px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: grid; grid-template-columns: repeat(3, auto 1fr);
+              gap: 6px 12px; font-size: 13px; align-items: center;
+              margin-bottom: 10px; }
+  .reglages input[type=range] { width: 110px; }
+  .reglages button { justify-self: start; }
+  .scene { display: flex; gap: 16px; align-items: flex-start; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px;
+                    max-width: 300px; }
+  .etat { font-size: 13px; color: #191919; line-height: 1.5; }
+</style>
+</head>
+<body>
+<h1>Des voitures sur un anneau : l'automate de Nagel et Schreckenberg</h1>
+<div class="reglages">
+  <label for="voitures">Voitures</label>
+  <select id="voitures">
+    <option>20</option><option>30</option><option>40</option>
+    <option selected>50</option><option>60</option><option>80</option>
+    <option>100</option>
+  </select>
+  <label for="p">Ralentir (p)</label>
+  <span><input id="p" type="range" min="0" max="0.8" step="0.05"
+         value="0.2"> <span id="pValeur"></span></span>
+  <label for="vmax">Vitesse maximale</label>
+  <select id="vmax">
+    <option value="1">1 (27 km/h)</option>
+    <option value="2">2 (54 km/h)</option>
+    <option value="3">3 (81 km/h)</option>
+    <option value="4">4 (108 km/h)</option>
+    <option value="5" selected>5 (135 km/h)</option>
+  </select>
+  <label for="graine">Graine</label>
+  <input id="graine" type="number" value="1" min="1" style="width:60px">
+  <label for="cadence">Vitesse</label>
+  <select id="cadence">
+    <option value="2">2 pas par seconde</option>
+    <option value="5">5 pas par seconde</option>
+    <option value="10" selected>10 pas par seconde</option>
+    <option value="30">30 pas par seconde</option>
+  </select>
+  <button id="relancer">Relancer</button>
+  <button id="pause">Pause</button>
+</div>
+<div class="scene">
+  <canvas id="anneau"></canvas>
+  <div>
+    <canvas id="diagramme"></canvas>
+    <div class="legende">Diagramme espace-temps : chaque ligne est la
+      route à un instant, déroulée de gauche à droite ; le temps descend.
+      Une voiture est un point, d'autant plus foncé qu'elle va lentement.
+      Les bouchons sont les traînées sombres qui remontent vers la
+      gauche.</div>
+    <div class="etat" id="etat"></div>
+    <div class="legende">Les voitures roulent dans le sens des aiguilles
+      d'une montre, sur 300 cellules de 7,5 m (2,25 km). Cliquez près
+      d'une voiture pour l'arrêter un instant.</div>
+  </div>
+</div>
+
+<script src="../chapitre-03/generateur.js"></script>
+<script src="trafic.js"></script>
+<script>
+const BLEU = [37, 125, 224], ORANGE = [244, 114, 48];
+const CELLULES = 300, PIXELS = 470;            // anneau : 470 x 470 pixels
+const DIAG_L = 300, DIAG_H = 300;              // une ligne par pas
+const $ = (id) => document.getElementById(id);
+const ctx = preparer($("anneau"), PIXELS, PIXELS);
+const ctxD = preparer($("diagramme"), DIAG_L, DIAG_H);
+let route, histoire, accumulateur, avant, enPause = false;
+
+// Canvas net sur les écrans à haute densité de pixels.
+function preparer(canvas, largeur, hauteur) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = largeur + "px";
+  canvas.style.height = hauteur + "px";
+  canvas.width = Math.round(largeur * dpr);
+  canvas.height = Math.round(hauteur * dpr);
+  const c = canvas.getContext("2d");
+  c.dpr = dpr;
+  return c;
+}
+
+// Couleur d'une vitesse : orange à l'arrêt, bleu à la vitesse maximale.
+function couleur(v) {
+  const a = Math.min(v / route.vmax, 1);
+  const c = ORANGE.map((o, k) => Math.round(o + a * (BLEU[k] - o)));
+  return `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+}
+
+function lireReglages() {
+  $("pValeur").textContent = $("p").value.replace(".", ",");
+  route.p = parseFloat($("p").value);
+  route.vmax = parseInt($("vmax").value, 10);
+}
+
+function relancer() {
+  const n = parseInt($("voitures").value, 10);
+  const graine = parseInt($("graine").value, 10) || 1;
+  route = new Anneau(CELLULES, n, 5, 0.2, graine);
+  lireReglages();
+  histoire = [];
+  accumulateur = 0;
+  noter();
+}
+
+// Garde l'état de la route pour le diagramme espace-temps.
+function noter() {
+  histoire.push({ x: route.x.slice(), v: route.v.slice() });
+  if (histoire.length > DIAG_H) histoire.shift();
+}
+
+function avancer() {
+  route.pas();
+  noter();
+}
+
+function dessinerAnneau() {
+  const d = ctx.dpr, c = PIXELS / 2, R = PIXELS / 2 - 30;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  ctx.clearRect(0, 0, PIXELS, PIXELS);
+  ctx.strokeStyle = "#E7E7E7";
+  ctx.lineWidth = 22;
+  ctx.beginPath();
+  ctx.arc(c, c, R, 0, 2 * Math.PI);
+  ctx.stroke();
+  // Une voiture occupe une cellule : un arc de 2 pi / CELLULES radians.
+  const pas = 2 * Math.PI / CELLULES;
+  ctx.lineWidth = 14;
+  for (let k = 0; k < route.x.length; k++) {
+    const a = route.x[k] * pas - Math.PI / 2;
+    ctx.strokeStyle = couleur(route.v[k]);
+    ctx.beginPath();
+    ctx.arc(c, c, R, a + 0.1 * pas, a + 0.9 * pas);
+    ctx.stroke();
+  }
+}
+
+function dessinerDiagramme() {
+  const d = ctxD.dpr, e = DIAG_L / CELLULES;
+  ctxD.setTransform(d, 0, 0, d, 0, 0);
+  ctxD.clearRect(0, 0, DIAG_L, DIAG_H);
+  histoire.forEach((etat, ligne) => {
+    for (let k = 0; k < etat.x.length; k++) {
+      const gris = Math.round(40 + 170 * Math.min(etat.v[k] / route.vmax, 1));
+      ctxD.fillStyle = `rgb(${gris}, ${gris}, ${gris})`;
+      ctxD.fillRect(etat.x[k] * e, ligne, Math.max(e, 1), 1);
+    }
+  });
+}
+
+function dessiner() {
+  dessinerAnneau();
+  dessinerDiagramme();
+  const arretees = route.v.filter((v) => v === 0).length;
+  const texte = (x, n) => x.toFixed(n).replace(".", ",");
+  $("etat").innerHTML = `pas : ${route.n} (une seconde chacun)` +
+    `<br>vitesse moyenne : ${texte(27 * route.vitesse(), 1)} km/h` +
+    `<br>débit : ${texte(3600 * route.debit(), 0)} voitures par heure` +
+    `<br>voitures arrêtées : ${arretees} sur ${route.v.length}`;
+}
+
+// Boucle d'animation à pas fixe (chapitre 2).
+function boucle(maintenant) {
+  if (!enPause) {
+    accumulateur += Math.min((maintenant - avant) / 1000, 0.25);
+    const duree = 1 / parseInt($("cadence").value, 10);
+    while (accumulateur >= duree) {
+      avancer();
+      accumulateur -= duree;
+    }
+  }
+  avant = maintenant;
+  dessiner();
+  requestAnimationFrame(boucle);
+}
+
+$("p").addEventListener("input", lireReglages);
+$("vmax").addEventListener("change", lireReglages);
+$("relancer").addEventListener("click", relancer);
+$("voitures").addEventListener("change", relancer);
+$("pause").addEventListener("click", () => {
+  enPause = !enPause;
+  $("pause").textContent = enPause ? "Reprendre" : "Pause";
+});
+// Un clic arrête la voiture la plus proche de l'angle visé.
+$("anneau").addEventListener("pointerdown", (ev) => {
+  const r = $("anneau").getBoundingClientRect();
+  const x = ev.clientX - r.left - PIXELS / 2;
+  const y = ev.clientY - r.top - PIXELS / 2;
+  let angle = Math.atan2(y, x) + Math.PI / 2;
+  if (angle < 0) angle += 2 * Math.PI;
+  const cellule = angle / (2 * Math.PI) * CELLULES;
+  let meilleure = 0, ecart = Infinity;
+  for (let k = 0; k < route.x.length; k++) {
+    const d = Math.abs(route.x[k] - cellule);
+    const e = Math.min(d, CELLULES - d);
+    if (e < ecart) { ecart = e; meilleure = k; }
+  }
+  route.arreter(meilleure);
+});
+
+// Un état de départ peut être donné dans l'adresse, par exemple
+// anneau.html#voitures=50&p=0.2&pas=400&pause=1.
+const adresse = new URLSearchParams(location.hash.slice(1));
+for (const cle of ["voitures", "p", "vmax", "graine", "cadence"]) {
+  if (adresse.has(cle)) $(cle).value = adresse.get(cle);
+}
+if (adresse.get("pause") === "1") {
+  enPause = true;
+  $("pause").textContent = "Reprendre";
+}
+relancer();
+for (let p = 0; p < parseInt(adresse.get("pas") || "0", 10); p++) avancer();
+avant = performance.now();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
