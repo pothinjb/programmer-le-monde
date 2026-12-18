@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Un petit monde</title>
+<style>
+  body { font-family: "Segoe UI", Helvetica, Arial, sans-serif;
+         color: #191919; margin: 16px; max-width: 900px; }
+  h1 { font-size: 18px; color: #0E3D7E; margin: 0 0 10px; }
+  .reglages { display: grid; grid-template-columns: repeat(3, auto 1fr);
+              gap: 6px 12px; font-size: 13px; align-items: center;
+              margin-bottom: 10px; }
+  .reglages input[type=range] { width: 110px; }
+  .reglages button { justify-self: start; }
+  .scene { display: flex; gap: 16px; align-items: flex-start; }
+  canvas { border: 1px solid #c8c8c8; background: #fff; }
+  .legende, .etat { font-size: 12px; color: #555; margin-top: 6px;
+                    max-width: 380px; }
+  .etat { font-size: 13px; color: #191919; line-height: 1.5; }
+  .alerte { color: #B23A00; font-weight: bold; }
+</style>
+</head>
+<body>
+<h1>Un petit monde : relief, eau, herbe, lapins et renards</h1>
+<div class="reglages">
+  <label for="graine">Graine du hasard</label>
+  <input id="graine" type="number" value="1" min="1" style="width:60px">
+  <label for="pluie">Pluie (mm)</label>
+  <span><input id="pluie" type="range" min="0" max="24" step="1"
+         value="12"> <span id="pluieValeur"></span></span>
+  <label for="sous_pas">Sous-pas de l'eau</label>
+  <select id="sous_pas">
+    <option value="1">1 par jour</option>
+    <option value="2">2 par jour</option>
+    <option value="3">3 par jour</option>
+    <option value="4" selected>4 par jour</option>
+    <option value="8">8 par jour</option>
+  </select>
+  <label for="relief">Graine du relief</label>
+  <input id="relief" type="number" value="1" min="1" style="width:60px">
+  <label for="vitesse">Vitesse</label>
+  <select id="vitesse">
+    <option value="5">5 jours par seconde</option>
+    <option value="20" selected>20 jours par seconde</option>
+    <option value="60">60 jours par seconde</option>
+    <option value="200">200 jours par seconde</option>
+  </select>
+  <button id="relancer">Relancer</button>
+  <button id="pause">Pause</button>
+</div>
+<div class="scene">
+  <canvas id="carte"></canvas>
+  <div>
+    <canvas id="courbes"></canvas>
+    <div class="etat" id="etat"></div>
+    <div class="legende">Carte&nbsp;: le relief en gris (clair en hauteur),
+      l'herbe en vert, les lacs en bleu&nbsp;; les lapins sont des points
+      blancs, les renards des carrés orange. Il pleut un jour sur quatre
+      en moyenne&nbsp;; l'eau descend vers la case voisine la plus basse.
+      Cliquez sur la carte pour y lâcher cinq renards.</div>
+  </div>
+</div>
+
+<script src="../chapitre-03/generateur.js"></script>
+<script src="monde.js"></script>
+<script>
+const CASE = 7;                                  // pixels par case
+const LARGEUR_C = 380, HAUTEUR_C = 260, JOURS_VUS = 760;
+const $ = (id) => document.getElementById(id);
+let monde, liste, journal, accumulateur, avant, enPause = false;
+let ctx, alerte = "";
+const ctxC = preparer($("courbes"), LARGEUR_C, HAUTEUR_C);
+
+// Canvas net sur les écrans à haute densité de pixels.
+function preparer(canvas, largeur, hauteur) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = largeur + "px";
+  canvas.style.height = hauteur + "px";
+  canvas.width = Math.round(largeur * dpr);
+  canvas.height = Math.round(hauteur * dpr);
+  const c = canvas.getContext("2d");
+  c.dpr = dpr;
+  return c;
+}
+
+function reglages() {
+  $("pluieValeur").textContent = $("pluie").value + " mm";
+  return Object.assign({}, REGLAGES, {
+    pluie: parseFloat($("pluie").value),
+    sous_pas: parseInt($("sous_pas").value, 10),
+    graine: parseInt($("graine").value, 10) || 1,
+    relief: parseInt($("relief").value, 10) || 1,
+  });
+}
+
+function relancer() {
+  const r = reglages();
+  monde = new Monde(r.niveaux, r.relief, r.graine, r.lapins, r.renards);
+  liste = modules(r);
+  ctx = preparer($("carte"), monde.n * CASE, monde.n * CASE);
+  journal = [];
+  accumulateur = 0;
+  alerte = "";
+  noter();
+}
+
+// Pluie et sous-pas changent sans relancer : on refait la liste des
+// modules, le monde reste le même.
+function changerReglages() {
+  liste = modules(reglages());
+}
+
+function noter() {
+  const [e, h, la, re] = bilan(monde);
+  journal.push({ herbe: h, lapins: la, renards: re });
+  if (journal.length > JOURS_VUS) journal.shift();
+}
+
+function avancer() {
+  if (alerte) return;
+  journee(monde, liste);
+  if (Math.min(...monde.eau) < 0) {
+    alerte = `Jour ${monde.jour}&nbsp;: de l'eau négative&nbsp;! Le pas ` +
+      "de l'eau est trop grand&nbsp;: choisissez au moins 3 sous-pas, " +
+      "puis Relancer.";
+  }
+  noter();
+}
+
+function dessinerCarte() {
+  const d = ctx.dpr, n = monde.n;
+  ctx.setTransform(d, 0, 0, d, 0, 0);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const k = i * n + j, eau = monde.eau[k];
+      let rouge, vert, bleu;
+      if (eau > LAC / 3) {                      // lac (bleu plus foncé
+        const p = Math.min(eau / (3 * LAC), 1); // s'il est profond)
+        [rouge, vert, bleu] = [120 - 90 * p, 175 - 100 * p, 235 - 60 * p];
+      } else {
+        const g = 105 + 110 * monde.z[k], h = monde.herbe[k];
+        [rouge, vert, bleu] = [g - h * (g - 50), g - h * (g - 140),
+          g - h * (g - 60)];
+      }
+      ctx.fillStyle = `rgb(${Math.round(rouge)}, ${Math.round(vert)}, ` +
+        `${Math.round(bleu)})`;
+      ctx.fillRect(j * CASE, i * CASE, CASE, CASE);
+    }
+  }
+  ctx.fillStyle = "#ffffff";
+  for (const a of monde.lapins) {
+    ctx.fillRect(a.y * CASE + 2, a.x * CASE + 2, 3, 3);
+  }
+  ctx.fillStyle = "#F47230";
+  ctx.strokeStyle = "#191919";
+  ctx.lineWidth = 0.6;
+  for (const a of monde.renards) {
+    ctx.fillRect(a.y * CASE + 1, a.x * CASE + 1, 5, 5);
+    ctx.strokeRect(a.y * CASE + 1, a.x * CASE + 1, 5, 5);
+  }
+}
+
+// Courbes des derniers jours : lapins, renards (x 10) et herbe (en %
+// x 20, pour partager l'échelle).
+function dessinerCourbes() {
+  const d = ctxC.dpr, maxi = 2000, g = 30;
+  ctxC.setTransform(d, 0, 0, d, 0, 0);
+  ctxC.clearRect(0, 0, LARGEUR_C, HAUTEUR_C);
+  ctxC.font = "11px Segoe UI, Arial";
+  ctxC.strokeStyle = "#E7E7E7";
+  ctxC.fillStyle = "#666666";
+  for (let v = 0; v <= maxi; v += 500) {
+    const y = HAUTEUR_C - 20 - v / maxi * (HAUTEUR_C - 30);
+    ctxC.beginPath(); ctxC.moveTo(g, y); ctxC.lineTo(LARGEUR_C - 5, y);
+    ctxC.stroke();
+    ctxC.fillText(String(v), 2, y + 4);
+  }
+  const series = [["lapins", 1, "#4A4A4A"], ["renards", 10, "#F47230"],
+    ["herbe", 20, "#2E9E5B"]];
+  const largeur = (LARGEUR_C - g - 10) / JOURS_VUS;
+  for (const [cle, facteur, couleur] of series) {
+    ctxC.strokeStyle = couleur;
+    ctxC.lineWidth = 1.4;
+    ctxC.beginPath();
+    journal.forEach((e, t) => {
+      const x = g + t * largeur;
+      const y = HAUTEUR_C - 20 - Math.min(e[cle] * facteur, maxi) / maxi *
+        (HAUTEUR_C - 30);
+      if (t === 0) ctxC.moveTo(x, y); else ctxC.lineTo(x, y);
+    });
+    ctxC.stroke();
+  }
+  ctxC.fillStyle = "#4A4A4A"; ctxC.fillText("lapins", g + 5, 16);
+  ctxC.fillStyle = "#F47230"; ctxC.fillText("renards × 10", g + 55, 16);
+  ctxC.fillStyle = "#2E9E5B"; ctxC.fillText("herbe (%) × 20", g + 140, 16);
+  ctxC.fillStyle = "#666666";
+  ctxC.fillText(`${JOURS_VUS} derniers jours`, LARGEUR_C - 115,
+    HAUTEUR_C - 5);
+}
+
+function dessiner() {
+  dessinerCarte();
+  dessinerCourbes();
+  const [e, h, la, re] = bilan(monde);
+  const texte = (x, n) => x.toFixed(n).replace(".", ",");
+  $("etat").innerHTML = `jour ${monde.jour}&nbsp;: ${la} lapins, ${re} ` +
+    `renards&nbsp;; herbe ${texte(h, 1)}&nbsp;%&nbsp;; ` +
+    `eau moyenne ${texte(e, 1)}&nbsp;mm` +
+    (alerte ? `<br><span class="alerte">${alerte}</span>` : "");
+}
+
+// Boucle d'animation à pas fixe (chapitre 2).
+function boucle(maintenant) {
+  if (!enPause) {
+    accumulateur += Math.min((maintenant - avant) / 1000, 0.25);
+    const duree = 1 / parseInt($("vitesse").value, 10);
+    while (accumulateur >= duree) {
+      avancer();
+      accumulateur -= duree;
+    }
+  }
+  avant = maintenant;
+  dessiner();
+  requestAnimationFrame(boucle);
+}
+
+$("pluie").addEventListener("input", changerReglages);
+$("sous_pas").addEventListener("change", changerReglages);
+$("relancer").addEventListener("click", relancer);
+$("pause").addEventListener("click", () => {
+  enPause = !enPause;
+  $("pause").textContent = enPause ? "Reprendre" : "Pause";
+});
+// Un clic lâche cinq renards, bien nourris, sur la case visée.
+$("carte").addEventListener("pointerdown", (ev) => {
+  const r = $("carte").getBoundingClientRect();
+  const y = Math.floor((ev.clientX - r.left) / CASE);
+  const x = Math.floor((ev.clientY - r.top) / CASE);
+  if (x < 0 || x >= monde.n || y < 0 || y >= monde.n) return;
+  for (let k = 0; k < 5; k++) monde.renards.push({ x, y, energie: 20 });
+});
+
+// Un état de départ peut être donné dans l'adresse, par exemple
+// monde.html#graine=1&jours=600&pause=1.
+const adresse = new URLSearchParams(location.hash.slice(1));
+for (const cle of ["graine", "relief", "pluie", "sous_pas", "vitesse"]) {
+  if (adresse.has(cle)) $(cle).value = adresse.get(cle);
+}
+if (adresse.get("pause") === "1") {
+  enPause = true;
+  $("pause").textContent = "Reprendre";
+}
+relancer();
+for (let j = 0; j < parseInt(adresse.get("jours") || "0", 10); j++) {
+  avancer();
+}
+avant = performance.now();
+requestAnimationFrame(boucle);
+</script>
+</body>
+</html>
